@@ -7,8 +7,6 @@ import {
   Calendar,
   CalendarClock,
   Check,
-  CheckCircle2,
-  Circle,
   ClipboardCopy,
   ClipboardList,
   Edit3,
@@ -17,6 +15,7 @@ import {
   FlaskConical,
   Image as ImageIcon,
   MapPin,
+  Pill,
   Pin,
   Plus,
   RotateCcw,
@@ -116,13 +115,16 @@ export function PatientDetailView({
     setShowAddPlan(false)
   }, [patient.id])
 
-  const patchPatient = (partial: Partial<Patient>) => {
-    onUpdate({
-      ...patient,
-      ...partial,
-      updatedAt: new Date().toISOString(),
-    })
-  }
+  const patchPatient = React.useCallback(
+    (partial: Partial<Patient>) => {
+      onUpdate({
+        ...patient,
+        ...partial,
+        updatedAt: new Date().toISOString(),
+      })
+    },
+    [onUpdate, patient],
+  )
 
   const age = getPatientAge(patient.birthYear)
   const bsa =
@@ -197,9 +199,9 @@ export function PatientDetailView({
   }
 
   const handleResetIssues = () => {
-    if (patient.activeIssues.length === 0) return
+    if (patient.activeIssues.length === 0 && !patient.activeIssuesFreeNote?.trim()) return
     const snapshot = patient
-    patchPatient({ activeIssues: [] })
+    patchPatient({ activeIssues: [], activeIssuesFreeNote: '' })
     onNotifyUndo('Đã làm mới danh sách Vấn đề hiện tại.', () => onUpdate(snapshot))
   }
 
@@ -429,7 +431,12 @@ export function PatientDetailView({
               )}
             </Button>
 
-            <Button variant="outline" size="xs" className="h-8" onClick={() => handleCopySummary('brief')}>
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-8"
+              onClick={() => handleCopySummary('brief')}
+            >
               {copiedMode === 'brief' ? (
                 <Check className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
@@ -484,7 +491,7 @@ export function PatientDetailView({
           </div>
         )}
 
-        {/* Quick Section Jump Strip (saves scrolling time) */}
+        {/* Quick Section Jump Strip */}
         <div className="mt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-2.5 dark:border-slate-800">
           {[
             { id: 'sec-note', label: 'Ghi chú nhanh' },
@@ -492,7 +499,7 @@ export function PatientDetailView({
             { id: 'sec-today', label: `Việc hôm nay (${todayTasks.filter((t) => !t.done).length})` },
             { id: 'sec-plan', label: `Kế hoạch (${upcomingPlans.filter((t) => !t.done).length})` },
             { id: 'sec-treatment', label: `Điều trị (${patient.treatments.length})` },
-            { id: 'sec-labs', label: 'Cận lâm sàng & CĐHA' },
+            { id: 'sec-labs', label: 'Cận lâm sàng & XN khác' },
           ].map((item) => (
             <button
               key={item.id}
@@ -506,7 +513,7 @@ export function PatientDetailView({
         </div>
       </div>
 
-      {/* 2-Column Clinical Split Layout (Zero hidden tabs!) */}
+      {/* 2-Column Clinical Split Layout */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
         {/* LEFT COLUMN (4/12): Stable Oncology Profile + Latest Labs Snapshot */}
         <aside className="space-y-4 xl:col-span-4 xl:sticky xl:top-18">
@@ -566,10 +573,7 @@ export function PatientDetailView({
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <MiniStat
-                  label="Dòng điều trị"
-                  value={patient.diagnosis.lineOfTherapy || '—'}
-                />
+                <MiniStat label="Dòng điều trị" value={patient.diagnosis.lineOfTherapy || '—'} />
                 <MiniStat
                   label="BSA / Thể trạng"
                   value={bsa !== null ? `${bsa} m²` : '—'}
@@ -693,7 +697,7 @@ export function PatientDetailView({
             </div>
           </section>
 
-          {/* Card 2: Latest Lab Snapshot (2-Second Scan) */}
+          {/* Card 2: Latest Lab Snapshot */}
           <section className="clinical-card rounded-xl p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
@@ -706,12 +710,10 @@ export function PatientDetailView({
                   </span>
                 )}
               </div>
-              <div className="flex gap-1">
-                <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
-                  <Plus className="h-3 w-3" />
-                  Thêm XN
-                </Button>
-              </div>
+              <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
+                <Plus className="h-3 w-3" />
+                Thêm XN
+              </Button>
             </div>
 
             {latestLab ? (
@@ -766,12 +768,21 @@ export function PatientDetailView({
             ) : (
               <p className="text-xs italic text-slate-400">Chưa có xét nghiệm huyết học/sinh hóa.</p>
             )}
+
+            {patient.otherLabsNote?.trim() && (
+              <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] dark:bg-slate-800/50">
+                <span className="font-semibold text-slate-500 dark:text-slate-400">XN khác: </span>
+                <span className="whitespace-pre-line text-slate-700 dark:text-slate-200">
+                  {patient.otherLabsNote}
+                </span>
+              </div>
+            )}
           </section>
         </aside>
 
-        {/* RIGHT COLUMN (8/12): Daily Rounds Workspace — All Sections Directly Accessible */}
+        {/* RIGHT COLUMN (8/12): Daily Rounds Workspace */}
         <div className="space-y-4 xl:col-span-8">
-          {/* 1 & 2: Quick Note + Active Issues side-by-side on medium+ screens */}
+          {/* 1 & 2: Quick Note + Active Issues */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {/* Ghi chú nhanh */}
             <section id="sec-note" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
@@ -801,7 +812,10 @@ export function PatientDetailView({
               />
 
               {noteFormMode !== 'closed' && (
-                <form onSubmit={handleSaveNote} className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/40 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20">
+                <form
+                  onSubmit={handleSaveNote}
+                  className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/40 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
+                >
                   <Textarea
                     rows={3}
                     autoFocus
@@ -835,7 +849,7 @@ export function PatientDetailView({
               )}
             </section>
 
-            {/* Vấn đề hiện tại */}
+            {/* Vấn đề hiện tại + Ô nhập tự do */}
             <section id="sec-issues" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
               <SectionHeader
                 icon={<Activity className="h-4 w-4 text-amber-600 dark:text-amber-400" />}
@@ -843,7 +857,9 @@ export function PatientDetailView({
                 count={openIssues.length}
                 onAdd={() => setShowAddIssue((s) => !s)}
                 onReset={handleResetIssues}
-                canReset={patient.activeIssues.length > 0}
+                canReset={
+                  patient.activeIssues.length > 0 || Boolean(patient.activeIssuesFreeNote?.trim())
+                }
               />
 
               {showAddIssue && (
@@ -901,11 +917,7 @@ export function PatientDetailView({
                 </form>
               )}
 
-              {openIssues.length === 0 ? (
-                <p className="text-xs italic text-slate-400 py-1">
-                  Không có vấn đề / độc tính nổi bật.
-                </p>
-              ) : (
+              {openIssues.length > 0 && (
                 <div className="space-y-1.5">
                   {openIssues.map((iss) => (
                     <div
@@ -990,12 +1002,21 @@ export function PatientDetailView({
                   ))}
                 </div>
               )}
+
+              {/* Ô nhập tự do cho Vấn đề hiện tại */}
+              <FreeTextNoteBox
+                key={`issue-free-${patient.id}`}
+                label="Ghi chú tự do vấn đề hiện tại"
+                value={patient.activeIssuesFreeNote ?? ''}
+                placeholder="Nhập tự do triệu chứng, diễn tiến lâm sàng, biến chứng, xử trí..."
+                onCommit={(val) => patchPatient({ activeIssuesFreeNote: val })}
+              />
             </section>
           </div>
 
-          {/* 3 & 4: Today's Tasks + Next Plan side-by-side on medium+ screens */}
+          {/* 3 & 4: Today's Tasks + Next Plan */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {/* Việc cần làm hôm nay */}
+            {/* Việc cần làm hôm nay (ô tích ở sau mỗi công việc) */}
             <section id="sec-today" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
               <SectionHeader
                 icon={<CalendarClock className="h-4 w-4 text-rose-500" />}
@@ -1129,7 +1150,7 @@ export function PatientDetailView({
             </section>
           </div>
 
-          {/* 5: Treatment History & Progress Table */}
+          {/* 5: Treatment History (Added Nội khoa + Free-Text Box!) */}
           <section id="sec-treatment" className="clinical-card rounded-xl p-4 space-y-3 scroll-mt-20">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
               <div className="flex items-center gap-2">
@@ -1139,6 +1160,10 @@ export function PatientDetailView({
                 </h3>
               </div>
               <div className="flex flex-wrap gap-1.5">
+                <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('medical')}>
+                  <Pill className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+                  + Nội khoa
+                </Button>
                 <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('surgery')}>
                   <Scissors className="h-3 w-3 text-emerald-600" />
                   + Phẫu thuật
@@ -1169,36 +1194,43 @@ export function PatientDetailView({
               />
             )}
 
-            {patient.treatments.length === 0 ? (
-              <p className="text-xs italic text-slate-400">Chưa ghi nhận quá trình điều trị.</p>
-            ) : (
+            {patient.treatments.length > 0 && (
               <div className="divide-y divide-slate-100 dark:divide-slate-800">
                 {patient.treatments.map((tr) => (
-                  <div key={tr.id} className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div
+                    key={tr.id}
+                    className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
+                  >
                     <div className="min-w-0 flex-1 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <span
                           className={cn(
                             'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
-                            tr.modality === 'surgery'
-                              ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
-                              : tr.modality === 'systemic'
-                                ? 'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
-                                : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+                            tr.modality === 'medical'
+                              ? 'bg-teal-50 text-teal-700 dark:bg-teal-950/60 dark:text-teal-300'
+                              : tr.modality === 'surgery'
+                                ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                : tr.modality === 'systemic'
+                                  ? 'bg-violet-50 text-violet-700 dark:bg-violet-950/60 dark:text-violet-300'
+                                  : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
                           )}
                         >
-                          {tr.modality === 'surgery'
-                            ? 'Phẫu thuật'
-                            : tr.modality === 'systemic'
-                              ? 'Hóa chất'
-                              : `Xạ trị${tr.technique ? ` • ${tr.technique}` : ''}`}
+                          {tr.modality === 'medical'
+                            ? 'Nội khoa'
+                            : tr.modality === 'surgery'
+                              ? 'Phẫu thuật'
+                              : tr.modality === 'systemic'
+                                ? 'Hóa chất'
+                                : `Xạ trị${tr.technique ? ` • ${tr.technique}` : ''}`}
                         </span>
                         <span className="font-semibold text-slate-900 dark:text-white">
-                          {tr.modality === 'surgery'
-                            ? tr.procedure
-                            : tr.modality === 'systemic'
-                              ? tr.regimen
-                              : tr.targetRegion}
+                          {tr.modality === 'medical'
+                            ? tr.title
+                            : tr.modality === 'surgery'
+                              ? tr.procedure
+                              : tr.modality === 'systemic'
+                                ? tr.regimen
+                                : tr.targetRegion}
                         </span>
                         {tr.modality === 'surgery' && tr.margin && (
                           <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold dark:bg-slate-800">
@@ -1222,6 +1254,16 @@ export function PatientDetailView({
                       </div>
 
                       <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {tr.modality === 'medical' && (
+                          <>
+                            {tr.date && <span>Ngày: {formatShortDate(tr.date)}</span>}
+                            {tr.details && (
+                              <span className="whitespace-pre-line text-slate-700 dark:text-slate-200">
+                                {tr.details}
+                              </span>
+                            )}
+                          </>
+                        )}
                         {tr.modality === 'surgery' && (
                           <>
                             {tr.date && <span>Ngày: {formatShortDate(tr.date)}</span>}
@@ -1318,9 +1360,18 @@ export function PatientDetailView({
                 ))}
               </div>
             )}
+
+            {/* Ô nhập tự do cho phần Điều trị (Nội khoa / Hỗ trợ / Điều chỉnh y lệnh) */}
+            <FreeTextNoteBox
+              key={`treat-free-${patient.id}`}
+              label="Điều trị nội khoa / Ghi chú điều trị tự do"
+              value={patient.treatmentFreeNote ?? ''}
+              placeholder="Nhập tự do y lệnh nội khoa, giảm đau, kháng sinh, G-CSF, chống nôn, truyền dịch, dinh dưỡng..."
+              onCommit={(val) => patchPatient({ treatmentFreeNote: val })}
+            />
           </section>
 
-          {/* 6: Detailed Labs, Tumor Markers & Imaging */}
+          {/* 6: Detailed Labs, XN khác, Tumor Markers & Imaging */}
           <section id="sec-labs" className="clinical-card rounded-xl p-4 space-y-4 scroll-mt-20">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
               <div className="flex items-center gap-2">
@@ -1463,7 +1514,11 @@ export function PatientDetailView({
                           <LabCell value={l.hb} severity={getLabCellSeverity('hb', l.hb)} />
                           <LabCell value={l.plt} severity={getLabCellSeverity('plt', l.plt)} />
                           <td className="py-2 px-2">
-                            <span className={severityTextClass(getLabCellSeverity('creatinine', l.creatinine))}>
+                            <span
+                              className={severityTextClass(
+                                getLabCellSeverity('creatinine', l.creatinine),
+                              )}
+                            >
                               {l.creatinine ?? '—'}
                             </span>
                             {l.egfr !== undefined && (
@@ -1501,6 +1556,15 @@ export function PatientDetailView({
                 </table>
               </div>
             )}
+
+            {/* Ô "XN khác" nhập tự do */}
+            <FreeTextNoteBox
+              key={`other-labs-${patient.id}`}
+              label="XN khác"
+              value={patient.otherLabsNote ?? ''}
+              placeholder="Nhập tự do XN khác: Đông máu (PT/INR/APTT), Điện giải đồ (Na/K/Cl), Calci, Albumin, CRP/PCT, Khí máu, Vi sinh, Nước tiểu..."
+              onCommit={(val) => patchPatient({ otherLabsNote: val })}
+            />
 
             {/* Imaging */}
             {sortedImaging.length > 0 && (
@@ -1547,13 +1611,6 @@ export function PatientDetailView({
                 ))}
               </div>
             )}
-
-            {markerGroups.length === 0 && sortedLabs.length === 0 && sortedImaging.length === 0 && (
-              <p className="text-xs italic text-slate-400">
-                Chưa có kết quả cận lâm sàng. Dùng các nút <strong>+ Marker</strong>,{' '}
-                <strong>+ Xét nghiệm</strong>, <strong>+ CĐHA</strong> hoặc <strong>Đọc PDF/Ảnh</strong> ở góc phải.
-              </p>
-            )}
           </section>
 
           {/* Footer Delete Bar */}
@@ -1590,7 +1647,76 @@ export function PatientDetailView({
   )
 }
 
-/* ---------- Reusable Clean Section & Inline Helpers ---------- */
+/* ---------- Reusable Clean Section & Free-Text Input Helpers ---------- */
+
+function FreeTextNoteBox({
+  label,
+  value,
+  placeholder,
+  onCommit,
+}: {
+  label: string
+  value: string
+  placeholder: string
+  onCommit: (next: string) => void
+}) {
+  const [local, setLocal] = React.useState(value)
+  const [savedFlash, setSavedFlash] = React.useState(false)
+  const timerRef = React.useRef<number | null>(null)
+  const lastCommittedRef = React.useRef(value)
+
+  React.useEffect(() => {
+    if (value !== lastCommittedRef.current) {
+      setLocal(value)
+      lastCommittedRef.current = value
+    }
+  }, [value])
+
+  React.useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const flush = (nextVal: string) => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current)
+      timerRef.current = null
+    }
+    if (nextVal !== lastCommittedRef.current) {
+      lastCommittedRef.current = nextVal
+      onCommit(nextVal)
+      setSavedFlash(true)
+      window.setTimeout(() => setSavedFlash(false), 1200)
+    }
+  }
+
+  const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
+    const nextVal = e.target.value
+    setLocal(nextVal)
+    if (timerRef.current) window.clearTimeout(timerRef.current)
+    timerRef.current = window.setTimeout(() => flush(nextVal), 300)
+  }
+
+  return (
+    <div className="space-y-1 pt-1">
+      <div className="flex items-center justify-between text-[11px]">
+        <span className="font-semibold text-slate-600 dark:text-slate-300">{label}</span>
+        <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
+          {savedFlash ? 'Đã tự lưu' : 'Tự động lưu'}
+        </span>
+      </div>
+      <textarea
+        rows={2}
+        value={local}
+        onChange={handleChange}
+        onBlur={() => flush(local)}
+        placeholder={placeholder}
+        className="w-full rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 resize-y"
+      />
+    </div>
+  )
+}
 
 function SectionHeader({
   icon,
@@ -1645,6 +1771,7 @@ function SectionHeader({
   )
 }
 
+/** Task row with clear completion checkbox AFTER each task */
 function ChecklistRow({
   item,
   onToggle,
@@ -1656,17 +1783,8 @@ function ChecklistRow({
 }) {
   const due = compareDueDate(item.dueDate)
   return (
-    <div className="flex items-start justify-between gap-2 py-2 first:pt-0.5 last:pb-0.5">
-      <button
-        type="button"
-        onClick={onToggle}
-        className="flex items-start gap-2 text-left min-w-0 flex-1 cursor-pointer"
-      >
-        {item.done ? (
-          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
-        ) : (
-          <Circle className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
-        )}
+    <div className="flex items-center justify-between gap-2.5 py-2 first:pt-0.5 last:pb-0.5">
+      <div className="min-w-0 flex-1">
         <span
           className={cn(
             'text-xs leading-snug',
@@ -1675,12 +1793,10 @@ function ChecklistRow({
         >
           {item.title}
         </span>
-      </button>
-      <div className="flex items-center gap-1.5 shrink-0">
         {item.dueDate && (
           <span
             className={cn(
-              'font-mono-num inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium',
+              'ml-1.5 font-mono-num inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium align-middle',
               item.done
                 ? 'bg-slate-100 text-slate-400 dark:bg-slate-800'
                 : due === 'overdue'
@@ -1694,6 +1810,21 @@ function ChecklistRow({
             {due === 'today' && !item.done ? 'Hôm nay' : formatShortDate(item.dueDate).slice(0, 5)}
           </span>
         )}
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        <label
+          title="Tích nếu đã hoàn thành"
+          className="inline-flex items-center gap-1 text-[10px] text-slate-400 cursor-pointer"
+        >
+          <input
+            type="checkbox"
+            checked={item.done}
+            onChange={onToggle}
+            aria-label={`Hoàn thành: ${item.title}`}
+            className="h-4.5 w-4.5 rounded border-2 border-slate-400 accent-emerald-600 cursor-pointer"
+          />
+        </label>
         <button
           type="button"
           onClick={onDelete}
@@ -1804,6 +1935,9 @@ function InlineTreatmentForm({
   onSave: (event: TreatmentEvent) => void
 }) {
   const [date, setDate] = React.useState(getTodayIso())
+  const [medicalTitle, setMedicalTitle] = React.useState('')
+  const [medicalDetails, setMedicalDetails] = React.useState('')
+
   const [procedure, setProcedure] = React.useState('')
   const [margin, setMargin] = React.useState<MarginStatus>('R0')
   const [lymphNodes, setLymphNodes] = React.useState('')
@@ -1826,7 +1960,17 @@ function InlineTreatmentForm({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
-    if (modality === 'surgery') {
+    if (modality === 'medical') {
+      if (!medicalTitle.trim() && !medicalDetails.trim()) return
+      onSave({
+        id: createId('tr'),
+        modality: 'medical',
+        date: date || undefined,
+        title: medicalTitle.trim() || 'Điều trị nội khoa',
+        details: medicalDetails.trim() || undefined,
+        notes: notes.trim() || undefined,
+      })
+    } else if (modality === 'surgery') {
       if (!procedure.trim()) return
       onSave({
         id: createId('tr'),
@@ -1874,12 +2018,49 @@ function InlineTreatmentForm({
       className="rounded-xl border border-sky-200 bg-sky-50/30 p-3 space-y-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
     >
       <div className="text-xs font-semibold text-sky-700 dark:text-sky-400">
-        {modality === 'surgery'
-          ? 'Thêm mốc Phẫu thuật'
-          : modality === 'systemic'
-            ? 'Thêm phác đồ Hóa chất / Toàn thân'
-            : 'Thêm kế hoạch Xạ trị'}
+        {modality === 'medical'
+          ? 'Thêm điều trị Nội khoa'
+          : modality === 'surgery'
+            ? 'Thêm mốc Phẫu thuật'
+            : modality === 'systemic'
+              ? 'Thêm phác đồ Hóa chất / Toàn thân'
+              : 'Thêm kế hoạch Xạ trị'}
       </div>
+
+      {modality === 'medical' && (
+        <div className="space-y-2">
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+            <div className="sm:col-span-2">
+              <FieldLabel>Mục điều trị nội khoa *</FieldLabel>
+              <Input
+                autoFocus
+                className="h-9 text-xs"
+                value={medicalTitle}
+                onChange={(e) => setMedicalTitle(e.target.value)}
+                placeholder="VD: Chỉnh đau giảm nhẹ, Kháng sinh sốt giảm BC, G-CSF, Truyền máu..."
+              />
+            </div>
+            <div>
+              <FieldLabel>Ngày</FieldLabel>
+              <Input
+                type="date"
+                className="h-9 text-xs"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+              />
+            </div>
+          </div>
+          <div>
+            <FieldLabel>Nội dung chi tiết (nhập tự do)</FieldLabel>
+            <Textarea
+              rows={2}
+              value={medicalDetails}
+              onChange={(e) => setMedicalDetails(e.target.value)}
+              placeholder="Thuốc, liều dùng, đường dùng, đáp ứng..."
+            />
+          </div>
+        </div>
+      )}
 
       {modality === 'surgery' && (
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
@@ -1895,11 +2076,20 @@ function InlineTreatmentForm({
           </div>
           <div>
             <FieldLabel>Ngày mổ</FieldLabel>
-            <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input
+              type="date"
+              className="h-9 text-xs"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Diện cắt</FieldLabel>
-            <Select className="h-9 text-xs" value={margin} onChange={(e) => setMargin(e.target.value as MarginStatus)}>
+            <Select
+              className="h-9 text-xs"
+              value={margin}
+              onChange={(e) => setMargin(e.target.value as MarginStatus)}
+            >
               <option value="R0">R0</option>
               <option value="R1">R1</option>
               <option value="R2">R2</option>
@@ -1932,23 +2122,49 @@ function InlineTreatmentForm({
           </div>
           <div>
             <FieldLabel>Đã truyền (CK)</FieldLabel>
-            <Input type="number" min="0" className="h-9 text-xs" value={cyclesCompleted} onChange={(e) => setCyclesCompleted(e.target.value)} />
+            <Input
+              type="number"
+              min="0"
+              className="h-9 text-xs"
+              value={cyclesCompleted}
+              onChange={(e) => setCyclesCompleted(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Tổng dự kiến</FieldLabel>
-            <Input type="number" min="1" className="h-9 text-xs" value={cyclesPlanned} onChange={(e) => setCyclesPlanned(e.target.value)} />
+            <Input
+              type="number"
+              min="1"
+              className="h-9 text-xs"
+              value={cyclesPlanned}
+              onChange={(e) => setCyclesPlanned(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Gần nhất</FieldLabel>
-            <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input
+              type="date"
+              className="h-9 text-xs"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Hẹn CK tiếp</FieldLabel>
-            <Input type="date" className="h-9 text-xs" value={nextCycleDate} onChange={(e) => setNextCycleDate(e.target.value)} />
+            <Input
+              type="date"
+              className="h-9 text-xs"
+              value={nextCycleDate}
+              onChange={(e) => setNextCycleDate(e.target.value)}
+            />
           </div>
           <div className="col-span-2">
             <FieldLabel>Đánh giá đáp ứng</FieldLabel>
-            <Select className="h-9 text-xs" value={response} onChange={(e) => setResponse(e.target.value as ResponseEvaluation)}>
+            <Select
+              className="h-9 text-xs"
+              value={response}
+              onChange={(e) => setResponse(e.target.value as ResponseEvaluation)}
+            >
               {Object.entries(RESPONSE_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -1963,7 +2179,11 @@ function InlineTreatmentForm({
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div>
             <FieldLabel>Kỹ thuật</FieldLabel>
-            <Select className="h-9 text-xs" value={technique} onChange={(e) => setTechnique(e.target.value)}>
+            <Select
+              className="h-9 text-xs"
+              value={technique}
+              onChange={(e) => setTechnique(e.target.value)}
+            >
               {RT_TECHNIQUE_PRESETS.map((t) => (
                 <option key={t} value={t}>
                   {t}
@@ -1983,37 +2203,73 @@ function InlineTreatmentForm({
           </div>
           <div>
             <FieldLabel>Tổng liều (Gy)</FieldLabel>
-            <Input type="number" step="0.1" className="h-9 text-xs" value={totalDoseGy} onChange={(e) => setTotalDoseGy(e.target.value)} />
+            <Input
+              type="number"
+              step="0.1"
+              className="h-9 text-xs"
+              value={totalDoseGy}
+              onChange={(e) => setTotalDoseGy(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Gy/fx</FieldLabel>
-            <Input type="number" step="0.1" className="h-9 text-xs" value={dosePerFractionGy} onChange={(e) => setDosePerFractionGy(e.target.value)} />
+            <Input
+              type="number"
+              step="0.1"
+              className="h-9 text-xs"
+              value={dosePerFractionGy}
+              onChange={(e) => setDosePerFractionGy(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Đã xạ</FieldLabel>
-            <Input type="number" min="0" className="h-9 text-xs" value={fractionsCompleted} onChange={(e) => setFractionsCompleted(e.target.value)} />
+            <Input
+              type="number"
+              min="0"
+              className="h-9 text-xs"
+              value={fractionsCompleted}
+              onChange={(e) => setFractionsCompleted(e.target.value)}
+            />
           </div>
           <div>
             <FieldLabel>Tổng buổi</FieldLabel>
-            <Input type="number" min="1" className="h-9 text-xs" value={fractionsPlanned} onChange={(e) => setFractionsPlanned(e.target.value)} />
+            <Input
+              type="number"
+              min="1"
+              className="h-9 text-xs"
+              value={fractionsPlanned}
+              onChange={(e) => setFractionsPlanned(e.target.value)}
+            />
           </div>
           <div className="col-span-1 sm:col-span-2">
             <FieldLabel>Bắt đầu</FieldLabel>
-            <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input
+              type="date"
+              className="h-9 text-xs"
+              value={date}
+              onChange={(e) => setDate(e.target.value)}
+            />
           </div>
           <div className="col-span-1 sm:col-span-2">
             <FieldLabel>Dự kiến xong</FieldLabel>
-            <Input type="date" className="h-9 text-xs" value={expectedEndDate} onChange={(e) => setExpectedEndDate(e.target.value)} />
+            <Input
+              type="date"
+              className="h-9 text-xs"
+              value={expectedEndDate}
+              onChange={(e) => setExpectedEndDate(e.target.value)}
+            />
           </div>
         </div>
       )}
 
-      <Input
-        className="h-9 text-xs"
-        value={notes}
-        onChange={(e) => setNotes(e.target.value)}
-        placeholder="Ghi chú thêm (dung nạp, dự phòng...)"
-      />
+      {modality !== 'medical' && (
+        <Input
+          className="h-9 text-xs"
+          value={notes}
+          onChange={(e) => setNotes(e.target.value)}
+          placeholder="Ghi chú thêm (dung nạp, dự phòng...)"
+        />
+      )}
       <div className="flex justify-end gap-1.5">
         <Button variant="ghost" size="xs" onClick={onCancel}>
           Hủy
@@ -2078,7 +2334,14 @@ function InlineMarkerForm({
       </div>
       <div>
         <FieldLabel>Giá trị *</FieldLabel>
-        <Input required type="number" step="any" className="h-8 text-xs" value={value} onChange={(e) => setValue(e.target.value)} />
+        <Input
+          required
+          type="number"
+          step="any"
+          className="h-8 text-xs"
+          value={value}
+          onChange={(e) => setValue(e.target.value)}
+        />
       </div>
       <div>
         <FieldLabel>Đơn vị</FieldLabel>
@@ -2086,7 +2349,12 @@ function InlineMarkerForm({
       </div>
       <div>
         <FieldLabel>Ngày XN</FieldLabel>
-        <Input type="date" className="h-8 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+        <Input
+          type="date"
+          className="h-8 text-xs"
+          value={date}
+          onChange={(e) => setDate(e.target.value)}
+        />
       </div>
       <div className="col-span-2 flex items-end justify-end gap-1 sm:col-span-1">
         <Button variant="ghost" size="xs" onClick={onCancel}>
@@ -2149,43 +2417,102 @@ function InlineLabForm({
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <div>
           <FieldLabel>Ngày XN</FieldLabel>
-          <Input type="date" className="h-8 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input
+            type="date"
+            className="h-8 text-xs"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>WBC</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={wbc} onChange={(e) => setWbc(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={wbc}
+            onChange={(e) => setWbc(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>ANC</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={anc} onChange={(e) => setAnc(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={anc}
+            onChange={(e) => setAnc(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>Hb</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={hb} onChange={(e) => setHb(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={hb}
+            onChange={(e) => setHb(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>PLT</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={plt} onChange={(e) => setPlt(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={plt}
+            onChange={(e) => setPlt(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>Creatinine</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={creatinine} onChange={(e) => setCreatinine(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={creatinine}
+            onChange={(e) => setCreatinine(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>eGFR</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={egfr} onChange={(e) => setEgfr(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={egfr}
+            onChange={(e) => setEgfr(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>AST</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={ast} onChange={(e) => setAst(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={ast}
+            onChange={(e) => setAst(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>ALT</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={alt} onChange={(e) => setAlt(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={alt}
+            onChange={(e) => setAlt(e.target.value)}
+          />
         </div>
         <div>
           <FieldLabel>Bili TP</FieldLabel>
-          <Input type="number" step="any" className="h-8 text-xs" value={bili} onChange={(e) => setBili(e.target.value)} />
+          <Input
+            type="number"
+            step="any"
+            className="h-8 text-xs"
+            value={bili}
+            onChange={(e) => setBili(e.target.value)}
+          />
         </div>
       </div>
       <div className="flex justify-end gap-1.5">
@@ -2248,11 +2575,21 @@ function InlineImagingForm({
         </div>
         <div>
           <FieldLabel>Vùng chụp</FieldLabel>
-          <Input className="h-8 text-xs" value={region} onChange={(e) => setRegion(e.target.value)} placeholder="VD: Ngực - Bụng" />
+          <Input
+            className="h-8 text-xs"
+            value={region}
+            onChange={(e) => setRegion(e.target.value)}
+            placeholder="VD: Ngực - Bụng"
+          />
         </div>
         <div>
           <FieldLabel>Ngày chụp</FieldLabel>
-          <Input type="date" className="h-8 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input
+            type="date"
+            className="h-8 text-xs"
+            value={date}
+            onChange={(e) => setDate(e.target.value)}
+          />
         </div>
       </div>
       <Textarea

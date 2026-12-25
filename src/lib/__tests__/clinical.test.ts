@@ -54,7 +54,7 @@ describe('Oncology Clinical Calculators', () => {
 
   it('classifies ANC per CTCAE v5.0 thresholds', () => {
     expect(assessAnc({ wbc: 4.0, neutrophilPct: 50 })?.ctcaeGrade).toBe(0)
-    expect(assessAnc({ wbc: 2.5, neutrophilPct: 48 })?.ctcaeGrade).toBe(2) // ANC 1.2
+    expect(assessAnc({ wbc: 2.5, neutrophilPct: 48 })?.ctcaeGrade).toBe(2)
     expect(assessAnc({ ancDirect: 0.75 })?.ctcaeGrade).toBe(3)
     expect(assessAnc({ ancDirect: 0.35 })?.ctcaeGrade).toBe(4)
   })
@@ -148,5 +148,40 @@ describe('Handover Summary & JSON/CSV Backup', () => {
     expect(csv.startsWith('\uFEFF')).toBe(true)
     expect(csv).toContain('Mã BN')
     expect(csv).toContain('UT-2026-0142')
+  })
+
+  it('includes medical (Nội khoa) treatment and free-text notes in summary & backup', () => {
+    const [demo] = createDemoPatients()
+    const enriched = {
+      ...demo,
+      treatments: [
+        ...demo.treatments,
+        {
+          id: 'tr_med',
+          modality: 'medical' as const,
+          date: '2026-12-26',
+          title: 'Kháng sinh & G-CSF',
+          details: 'Filgrastim 300mcg TDD x 3 ngày',
+        },
+      ],
+      treatmentFreeNote: 'Truyền NaCl 0.9% + giảm đau bậc 2',
+      activeIssuesFreeNote: 'Đau âm ỉ ngực phải VAS 4/10',
+      otherLabsNote: 'CRP 28 mg/L, INR 1.05, Na 136, K 3.9',
+    }
+
+    const summary = generateHandoverSummary(enriched, 'tumor-board')
+    expect(summary).toContain('Nội khoa: Kháng sinh & G-CSF')
+    expect(summary).toContain('Truyền NaCl 0.9%')
+    expect(summary).toContain('Đau âm ỉ ngực phải')
+    expect(summary).toContain('XN khác: CRP 28 mg/L')
+
+    const restored = parseImportedJson(exportPatientsToJson([enriched]))
+    expect(restored[0].otherLabsNote).toBe(enriched.otherLabsNote)
+    expect(restored[0].treatmentFreeNote).toBe(enriched.treatmentFreeNote)
+    expect(restored[0].activeIssuesFreeNote).toBe(enriched.activeIssuesFreeNote)
+
+    const csv = exportPatientsToCsv([enriched])
+    expect(csv).toContain('XN khác')
+    expect(csv).toContain('CRP 28 mg/L')
   })
 })

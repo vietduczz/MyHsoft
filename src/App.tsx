@@ -10,6 +10,7 @@ import {
   Stethoscope,
   Sun,
   Table2,
+  UserRound,
 } from 'lucide-react'
 import type { Patient } from '@/types/patient'
 import { createDemoPatients } from '@/data/demoPatients'
@@ -173,9 +174,13 @@ export default function App() {
   }
 
   const handleDeletePatient = (id: string) => {
+    const target = patients.find((p) => p.id === id)
+    if (!target) return
     setPatients((prev) => prev.filter((p) => p.id !== id))
-    setSelectedId(null)
-    showToast('Đã xóa hồ sơ bệnh nhân.')
+    if (selectedId === id) setSelectedId(null)
+    showToast(`Đã xóa hoàn toàn hồ sơ ${target.fullName}.`, () => {
+      setPatients((prev) => [target, ...prev])
+    })
   }
 
   const handleTogglePriority = (id: string) => {
@@ -262,23 +267,31 @@ export default function App() {
       {/* Sticky Minimal Clinical Top Bar */}
       <header className="glass-header sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80">
         <div className="mx-auto flex h-13 max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-5">
-          <button
-            type="button"
-            onClick={() => setSelectedId(null)}
-            className="flex items-center gap-2 text-left cursor-pointer group"
-          >
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs group-hover:bg-sky-700 transition-colors dark:bg-sky-500 dark:text-slate-950">
-              <Stethoscope className="h-4.5 w-4.5" />
-            </div>
-            <div>
-              <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white leading-none">
-                MyHsoft
+          <div className="flex items-center gap-2 sm:gap-3 min-w-0">
+            <button
+              type="button"
+              onClick={() => setSelectedId(null)}
+              className="flex items-center gap-2 text-left cursor-pointer group shrink-0"
+            >
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs group-hover:bg-sky-700 transition-colors dark:bg-sky-500 dark:text-slate-950">
+                <Stethoscope className="h-4.5 w-4.5" />
               </div>
-              <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400 leading-none">
-                Database Bệnh nhân Ung thư
+              <div className="hidden sm:block">
+                <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white leading-none">
+                  MyHsoft
+                </div>
+                <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400 leading-none">
+                  Database Bệnh nhân Ung thư
+                </div>
               </div>
+            </button>
+
+            {/* Prominent Doctor Identity Badge visible across ALL views */}
+            <div className="inline-flex items-center gap-1.5 rounded-lg border-2 border-sky-700/20 bg-gradient-to-r from-sky-600 via-sky-700 to-blue-700 px-2.5 py-1.5 sm:px-3.5 text-xs sm:text-[13px] font-bold tracking-wide text-white shadow-sm dark:border-sky-300/40 dark:from-sky-400 dark:via-sky-500 dark:to-blue-500 dark:text-slate-950 truncate">
+              <UserRound className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+              <span className="truncate">BSNT. Hồ Đức Việt</span>
             </div>
-          </button>
+          </div>
 
           <div className="flex items-center gap-1.5">
             <Button
@@ -361,6 +374,7 @@ export default function App() {
             onSearchChange={setSearchQuery}
             onSelectPatient={(id) => setSelectedId(id)}
             onUpdatePatient={handleUpdatePatient}
+            onDeletePatient={handleDeletePatient}
             onTogglePriority={handleTogglePriority}
             onCreateNew={() => {
               setEditingPatient(null)

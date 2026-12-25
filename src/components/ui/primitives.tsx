@@ -143,9 +143,14 @@ export function SheetModal({
         >
           <div className="flex items-start justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-4 py-3.5 sm:px-5 shrink-0">
             <div className="min-w-0">
-              <DialogPrimitive.Title className="text-base font-semibold text-slate-900 dark:text-slate-50 truncate">
-                {title}
-              </DialogPrimitive.Title>
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogPrimitive.Title className="text-base font-semibold text-slate-900 dark:text-slate-50 truncate">
+                  {title}
+                </DialogPrimitive.Title>
+                <span className="inline-flex items-center rounded-md bg-sky-600 px-2 py-0.5 text-[10.5px] font-bold tracking-wide text-white shadow-2xs dark:bg-sky-400 dark:text-slate-950">
+                  BSNT. Hồ Đức Việt
+                </span>
+              </div>
               {subtitle && (
                 <DialogPrimitive.Description className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                   {subtitle}

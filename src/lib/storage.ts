@@ -73,12 +73,15 @@ export function normalizePatient(raw: Partial<Patient>): Patient {
       allergies: raw.diagnosis?.allergies ?? '',
     },
     treatments: Array.isArray(raw.treatments) ? raw.treatments : [],
+    treatmentFreeNote: raw.treatmentFreeNote ?? '',
     tumorMarkers: Array.isArray(raw.tumorMarkers) ? raw.tumorMarkers : [],
     labs: Array.isArray(raw.labs) ? raw.labs : [],
+    otherLabsNote: raw.otherLabsNote ?? '',
     imaging: Array.isArray(raw.imaging) ? raw.imaging : [],
     pinnedRoundNote: raw.pinnedRoundNote ?? '',
     pinnedRoundNoteUpdatedAt: raw.pinnedRoundNoteUpdatedAt,
     activeIssues: Array.isArray(raw.activeIssues) ? raw.activeIssues : [],
+    activeIssuesFreeNote: raw.activeIssuesFreeNote ?? '',
     planItems: Array.isArray(raw.planItems) ? raw.planItems : [],
     createdAt: raw.createdAt || now,
     updatedAt: raw.updatedAt || now,
@@ -145,6 +148,7 @@ export function exportPatientsToCsv(patients: Patient[]): string {
     'Bệnh nền',
     'Dị ứng',
     'Điều trị hiện tại',
+    'XN khác',
     'Vấn đề hiện tại',
     'Ghi chú đi buồng',
     'Kế hoạch tiếp theo',
@@ -154,10 +158,19 @@ export function exportPatientsToCsv(patients: Patient[]): string {
     const age = getPatientAge(p.birthYear)
     const statusLabel = PATIENT_STATUS_MAP[p.status]?.label ?? p.status
     const biomarkers = p.diagnosis.biomarkers.map((b) => `${b.name}: ${b.value}`).join('; ')
-    const treatments = p.treatments.map(formatTreatmentOneLine).join(' | ')
-    const issues = p.activeIssues
-      .filter((i) => !i.resolved)
-      .map((i) => `${i.title}${i.ctcaeGrade ? ` (G${i.ctcaeGrade})` : ''}`)
+    const treatments = [
+      ...p.treatments.map(formatTreatmentOneLine),
+      p.treatmentFreeNote?.trim() ? `Ghi chú ĐT: ${p.treatmentFreeNote.trim()}` : '',
+    ]
+      .filter(Boolean)
+      .join(' | ')
+    const issues = [
+      ...p.activeIssues
+        .filter((i) => !i.resolved)
+        .map((i) => `${i.title}${i.ctcaeGrade ? ` (G${i.ctcaeGrade})` : ''}`),
+      p.activeIssuesFreeNote?.trim() || '',
+    ]
+      .filter(Boolean)
       .join('; ')
     const plans = p.planItems
       .filter((item) => !item.done)
@@ -182,6 +195,7 @@ export function exportPatientsToCsv(patients: Patient[]): string {
       p.diagnosis.comorbidities ?? '',
       p.diagnosis.allergies ?? '',
       treatments,
+      p.otherLabsNote ?? '',
       issues,
       p.pinnedRoundNote ?? '',
       plans,

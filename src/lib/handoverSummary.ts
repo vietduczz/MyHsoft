@@ -57,6 +57,14 @@ export function formatTreatmentOneLine(t: TreatmentEvent): string {
     ].filter(Boolean)
     return bits.join(' • ')
   }
+  if (t.modality === 'medical') {
+    const bits = [
+      t.date ? formatShortDate(t.date) : null,
+      `Nội khoa: ${t.title}`,
+      t.details?.trim() || null,
+    ].filter(Boolean)
+    return bits.join(' • ')
+  }
   const dose =
     t.totalDoseGy !== undefined
       ? `${t.totalDoseGy} Gy${t.fractionsPlanned ? `/${t.fractionsPlanned} fx` : ''}`
@@ -130,14 +138,18 @@ export function generateHandoverSummary(
   }
 
   // Treatments
-  if (patient.treatments.length > 0) {
+  if (patient.treatments.length > 0 || patient.treatmentFreeNote?.trim()) {
     if (mode === 'brief') {
-      const latest = patient.treatments.slice(-2)
-      lines.push(`Điều trị: ${latest.map(formatTreatmentOneLine).join(' ; ')}`)
+      const latest = patient.treatments.slice(-2).map(formatTreatmentOneLine)
+      if (patient.treatmentFreeNote?.trim()) latest.push(patient.treatmentFreeNote.trim())
+      lines.push(`Điều trị: ${latest.join(' ; ')}`)
     } else {
       lines.push('Quá trình điều trị:')
       for (const t of patient.treatments) {
         lines.push(`  - ${formatTreatmentOneLine(t)}${t.notes ? ` (${t.notes})` : ''}`)
+      }
+      if (patient.treatmentFreeNote?.trim()) {
+        lines.push(`  - Ghi chú ĐT: ${patient.treatmentFreeNote.trim()}`)
       }
     }
   }
@@ -179,6 +191,10 @@ export function generateHandoverSummary(
     lines.push(`Marker: ${markerStr}`)
   }
 
+  if (patient.otherLabsNote?.trim()) {
+    lines.push(`XN khác: ${patient.otherLabsNote.trim()}`)
+  }
+
   // Latest Imaging
   const sortedImg = [...patient.imaging].sort((a, b) => b.date.localeCompare(a.date))
   if (sortedImg[0]) {
@@ -190,11 +206,14 @@ export function generateHandoverSummary(
 
   // Active Issues & Pinned Note
   const openIssues = patient.activeIssues.filter((i) => !i.resolved)
-  if (openIssues.length > 0) {
-    const issueStr = openIssues
-      .map((i) => `${i.title}${i.ctcaeGrade ? ` (G${i.ctcaeGrade})` : ''}`)
-      .join(', ')
-    lines.push(`Vấn đề hiện tại: ${issueStr}`)
+  if (openIssues.length > 0 || patient.activeIssuesFreeNote?.trim()) {
+    const issueParts = openIssues.map(
+      (i) => `${i.title}${i.ctcaeGrade ? ` (G${i.ctcaeGrade})` : ''}`,
+    )
+    if (patient.activeIssuesFreeNote?.trim()) {
+      issueParts.push(patient.activeIssuesFreeNote.trim())
+    }
+    lines.push(`Vấn đề hiện tại: ${issueParts.join(', ')}`)
   }
 
   if (patient.pinnedRoundNote?.trim()) {

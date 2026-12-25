@@ -13,7 +13,7 @@ export type Gender = 'Nam' | 'Nữ' | 'Khác'
 
 export type TnmType = 'cTNM' | 'pTNM' | 'ypTNM'
 
-export type TreatmentModality = 'surgery' | 'systemic' | 'radiotherapy'
+export type TreatmentModality = 'surgery' | 'systemic' | 'radiotherapy' | 'medical'
 
 export type ResponseEvaluation = 'CR' | 'PR' | 'SD' | 'PD' | 'NE'
 
@@ -79,10 +79,20 @@ export interface RadiotherapyTreatment {
   notes?: string
 }
 
+export interface MedicalTreatment {
+  id: string
+  modality: 'medical'
+  date?: string
+  title: string
+  details?: string
+  notes?: string
+}
+
 export type TreatmentEvent =
   | SurgeryTreatment
   | SystemicTreatment
   | RadiotherapyTreatment
+  | MedicalTreatment
 
 export interface TumorMarkerEntry {
   id: string
@@ -150,12 +160,15 @@ export interface Patient {
   phone?: string
   diagnosis: DiagnosisInfo
   treatments: TreatmentEvent[]
+  treatmentFreeNote?: string
   tumorMarkers: TumorMarkerEntry[]
   labs: LabPanel[]
+  otherLabsNote?: string
   imaging: ImagingEntry[]
   pinnedRoundNote?: string
   pinnedRoundNoteUpdatedAt?: string
   activeIssues: ActiveIssue[]
+  activeIssuesFreeNote?: string
   planItems: PlanItem[]
   createdAt: string
   updatedAt: string

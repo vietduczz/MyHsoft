@@ -4,14 +4,13 @@ import {
   ArrowRight,
   ArrowUpDown,
   Check,
-  CheckCircle2,
-  Circle,
   ClipboardCopy,
   Flag,
   Plus,
   RotateCcw,
   Search,
   Star,
+  Trash2,
   X,
 } from 'lucide-react'
 import {
@@ -56,7 +55,11 @@ function hasDueTodayOrOverdue(patient: Patient): boolean {
 }
 
 function getLatestTreatmentText(patient: Patient): { primary: string; progress?: string } | null {
-  if (patient.treatments.length === 0) return null
+  if (patient.treatments.length === 0) {
+    return patient.treatmentFreeNote?.trim()
+      ? { primary: patient.treatmentFreeNote.trim() }
+      : null
+  }
   const active =
     [...patient.treatments]
       .reverse()
@@ -87,6 +90,12 @@ function getLatestTreatmentText(patient: Patient): { primary: string; progress?:
       progress,
     }
   }
+  if (active.modality === 'medical') {
+    return {
+      primary: `Nội khoa: ${active.title}`,
+      progress: active.date ? formatShortDate(active.date) : undefined,
+    }
+  }
   return {
     primary: `PT: ${active.procedure}`,
     progress: [active.margin, active.date ? formatShortDate(active.date) : null]
@@ -103,6 +112,7 @@ export function PatientDatabaseTable({
   onSearchChange,
   onSelectPatient,
   onUpdatePatient,
+  onDeletePatient,
   onTogglePriority,
   onCreateNew,
   onNotifyUndo,
@@ -114,12 +124,14 @@ export function PatientDatabaseTable({
   onSearchChange: (q: string) => void
   onSelectPatient: (id: string) => void
   onUpdatePatient: (updated: Patient) => void
+  onDeletePatient: (id: string) => void
   onTogglePriority: (id: string) => void
   onCreateNew: () => void
   onNotifyUndo: (message: string, undoAction: () => void) => void
 }) {
   const [sortBy, setSortBy] = React.useState<SortKey>('priority')
   const [copiedId, setCopiedId] = React.useState<string | null>(null)
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null)
   const [addingCell, setAddingCell] = React.useState<{
     patientId: string
     field: 'issue' | 'note' | 'plan'
@@ -176,11 +188,16 @@ export function PatientDatabaseTable({
                   ? t.regimen
                   : t.modality === 'radiotherapy'
                     ? `${t.technique ?? ''} ${t.targetRegion}`
-                    : t.procedure,
+                    : t.modality === 'medical'
+                      ? `${t.title} ${t.details ?? ''}`
+                      : t.procedure,
               )
               .join(' '),
+            p.treatmentFreeNote,
+            p.otherLabsNote,
             p.pinnedRoundNote,
             p.activeIssues.map((i) => i.title).join(' '),
+            p.activeIssuesFreeNote,
             p.planItems.map((pl) => pl.title).join(' '),
           ]
             .filter(Boolean)
@@ -264,8 +281,18 @@ export function PatientDatabaseTable({
     const now = new Date().toISOString()
 
     if (field === 'issue') {
-      if (patient.activeIssues.filter((i) => !i.resolved).length === 0) return
-      onUpdatePatient({ ...patient, activeIssues: [], updatedAt: now })
+      if (
+        patient.activeIssues.filter((i) => !i.resolved).length === 0 &&
+        !patient.activeIssuesFreeNote?.trim()
+      ) {
+        return
+      }
+      onUpdatePatient({
+        ...patient,
+        activeIssues: [],
+        activeIssuesFreeNote: '',
+        updatedAt: now,
+      })
       onNotifyUndo(`Đã làm mới vấn đề hiện tại của ${patient.fullName}`, () =>
         onUpdatePatient(snapshot),
       )
@@ -304,10 +331,13 @@ export function PatientDatabaseTable({
     setTimeout(() => setCopiedId((curr) => (curr === patient.id ? null : curr)), 1600)
   }
 
+  const cellBorder = 'border-r border-slate-300 dark:border-slate-600/90 last:border-r-0'
+  const headerCellBorder = 'border-r border-slate-300 dark:border-slate-600 last:border-r-0'
+
   return (
     <div className="space-y-3">
       {/* Compact Database Toolbar */}
-      <div className="clinical-card rounded-xl p-3 space-y-2.5">
+      <div className="clinical-card rounded-xl border-slate-300 dark:border-slate-700 p-3 space-y-2.5">
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <div className="relative flex-1">
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
@@ -316,7 +346,7 @@ export function PatientDatabaseTable({
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Lọc nhanh bảng bệnh nhân theo tên, mã BN, chẩn đoán, TNM, phác đồ, phòng..."
-              className="h-9.5 w-full rounded-lg border border-slate-200 bg-slate-50/70 pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:focus:bg-slate-900"
+              className="h-9.5 w-full rounded-lg border border-slate-300 bg-slate-50/70 pl-9 pr-8 text-sm text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:focus:bg-slate-900"
             />
             {searchQuery && (
               <button
@@ -331,7 +361,7 @@ export function PatientDatabaseTable({
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 h-9.5 text-xs text-slate-600 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300">
+            <div className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-2.5 h-9.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
               <ArrowUpDown className="h-3.5 w-3.5 text-slate-400" />
               <select
                 aria-label="Sắp xếp danh sách"
@@ -372,7 +402,7 @@ export function PatientDatabaseTable({
             label="📌 Việc hôm nay"
             count={dueTodayCount}
           />
-          <span className="mx-0.5 h-4 w-px bg-slate-200 dark:bg-slate-700 shrink-0" />
+          <span className="mx-0.5 h-4 w-px bg-slate-300 dark:bg-slate-700 shrink-0" />
           {PATIENT_STATUS_LIST.map((st) => (
             <FilterPill
               key={st.value}
@@ -386,8 +416,8 @@ export function PatientDatabaseTable({
         </div>
       </div>
 
-      {/* Main Database Table */}
-      <div className="clinical-card overflow-hidden rounded-xl">
+      {/* Main Database Table with Bold Clear Grid Dividers */}
+      <div className="overflow-hidden rounded-xl border-2 border-slate-400/90 bg-white shadow-sm dark:border-slate-600 dark:bg-slate-900">
         {filteredPatients.length === 0 ? (
           <div className="p-10 text-center">
             <p className="text-sm font-medium text-slate-700 dark:text-slate-200">
@@ -416,23 +446,27 @@ export function PatientDatabaseTable({
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[1160px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[1200px] border-collapse text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 bg-slate-50/90 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900/90 dark:text-slate-400">
-                  <th className="sticky left-0 z-20 w-[210px] border-r border-slate-200/80 bg-slate-50 px-3 py-2.5 dark:border-slate-800 dark:bg-slate-900">
+                <tr className="border-b-2 border-slate-400 bg-slate-100 text-[11px] font-bold uppercase tracking-wider text-slate-700 dark:border-slate-500 dark:bg-slate-800 dark:text-slate-200">
+                  <th className="sticky left-0 z-20 w-[210px] border-r-2 border-slate-400 bg-slate-100 px-3 py-3 dark:border-slate-500 dark:bg-slate-800">
                     Bệnh nhân / Vị trí
                   </th>
-                  <th className="w-[125px] px-3 py-2.5">Trạng thái</th>
-                  <th className="w-[230px] px-3 py-2.5">Chẩn đoán • TNM • ECOG</th>
-                  <th className="w-[185px] px-3 py-2.5">Điều trị hiện tại</th>
-                  <th className="w-[220px] px-3 py-2.5">Vấn đề hiện tại</th>
-                  <th className="w-[230px] px-3 py-2.5">Ghi chú nhanh</th>
-                  <th className="w-[240px] px-3 py-2.5">Kế hoạch / Việc hôm nay</th>
-                  <th className="w-[115px] px-3 py-2.5 text-right">Hồ sơ</th>
+                  <th className={cn('w-[125px] px-3 py-3', headerCellBorder)}>Trạng thái</th>
+                  <th className={cn('w-[225px] px-3 py-3', headerCellBorder)}>
+                    Chẩn đoán • TNM • ECOG
+                  </th>
+                  <th className={cn('w-[185px] px-3 py-3', headerCellBorder)}>Điều trị hiện tại</th>
+                  <th className={cn('w-[225px] px-3 py-3', headerCellBorder)}>Vấn đề hiện tại</th>
+                  <th className={cn('w-[225px] px-3 py-3', headerCellBorder)}>Ghi chú nhanh</th>
+                  <th className={cn('w-[250px] px-3 py-3', headerCellBorder)}>
+                    Kế hoạch / Việc hôm nay
+                  </th>
+                  <th className="w-[122px] px-3 py-3 text-right">Thao tác</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800">
-                {filteredPatients.map((patient) => {
+              <tbody>
+                {filteredPatients.map((patient, rowIdx) => {
                   const age = getPatientAge(patient.birthYear)
                   const statusMeta = PATIENT_STATUS_MAP[patient.status]
                   const treatment = getLatestTreatmentText(patient)
@@ -447,23 +481,31 @@ export function PatientDatabaseTable({
                   })
                   const isAddingHere = (f: 'issue' | 'note' | 'plan') =>
                     addingCell?.patientId === patient.id && addingCell.field === f
+                  const isOddRow = rowIdx % 2 === 1
 
                   return (
                     <tr
                       key={patient.id}
                       className={cn(
-                        'align-top transition-colors hover:bg-sky-50/35 dark:hover:bg-slate-800/35',
-                        patient.priority === 'urgent' && 'bg-rose-50/25 dark:bg-rose-950/10',
+                        'align-top border-b-[1.5px] border-slate-300 last:border-b-0 transition-colors hover:bg-sky-50/50 dark:border-slate-700 dark:hover:bg-slate-800/60',
+                        patient.priority === 'urgent'
+                          ? 'bg-rose-50/35 dark:bg-rose-950/15'
+                          : isOddRow
+                            ? 'bg-slate-50/65 dark:bg-slate-900/60'
+                            : 'bg-white dark:bg-slate-900',
                       )}
                     >
                       {/* Col 1: Sticky Patient Identity */}
                       <td
                         className={cn(
-                          'sticky left-0 z-10 border-r border-slate-200/80 bg-white px-3 py-3 dark:border-slate-800 dark:bg-slate-900',
-                          patient.priority === 'urgent' &&
-                            'border-l-[3px] border-l-rose-500',
-                          patient.priority === 'starred' &&
-                            'border-l-[3px] border-l-amber-400',
+                          'sticky left-0 z-10 border-r-2 border-slate-400/90 px-3 py-3 dark:border-slate-500',
+                          patient.priority === 'urgent'
+                            ? 'border-l-4 border-l-rose-500 bg-rose-50/70 dark:bg-slate-900'
+                            : patient.priority === 'starred'
+                              ? 'border-l-4 border-l-amber-400 bg-white dark:bg-slate-900'
+                              : isOddRow
+                                ? 'bg-slate-50 dark:bg-slate-900'
+                                : 'bg-white dark:bg-slate-900',
                         )}
                       >
                         <div className="flex items-start gap-1.5">
@@ -471,7 +513,7 @@ export function PatientDatabaseTable({
                             type="button"
                             onClick={() => onTogglePriority(patient.id)}
                             title="Đổi mức ưu tiên (Bình thường → Sao → Cờ đỏ)"
-                            className="mt-0.5 shrink-0 rounded p-0.5 text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            className="mt-0.5 shrink-0 rounded p-0.5 text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer"
                           >
                             {patient.priority === 'urgent' ? (
                               <Flag className="h-3.5 w-3.5 fill-rose-500 text-rose-500" />
@@ -485,13 +527,15 @@ export function PatientDatabaseTable({
                             <button
                               type="button"
                               onClick={() => onSelectPatient(patient.id)}
-                              className="text-left text-[13px] font-semibold text-slate-900 hover:text-sky-600 dark:text-slate-50 dark:hover:text-sky-400 cursor-pointer leading-snug"
+                              className="text-left text-[13px] font-bold text-slate-900 hover:text-sky-600 dark:text-slate-50 dark:hover:text-sky-400 cursor-pointer leading-snug"
                             >
                               {patient.fullName}
                             </button>
                             <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 text-[11px] text-slate-500 dark:text-slate-400">
                               {patient.patientCode && (
-                                <span className="font-mono-num">{patient.patientCode}</span>
+                                <span className="font-mono-num font-medium">
+                                  {patient.patientCode}
+                                </span>
                               )}
                               {(age !== null || patient.gender) && (
                                 <span>
@@ -502,12 +546,12 @@ export function PatientDatabaseTable({
                               )}
                             </div>
                             {patient.location && (
-                              <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                              <div className="mt-1 text-[11px] font-medium text-slate-600 dark:text-slate-300">
                                 {patient.location}
                               </div>
                             )}
                             {patient.diagnosis.allergies && (
-                              <div className="mt-1 inline-flex items-center gap-1 rounded bg-rose-50 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
+                              <div className="mt-1 inline-flex items-center gap-1 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 dark:bg-rose-950/70 dark:text-rose-300">
                                 <AlertTriangle className="h-2.5 w-2.5" />
                                 Dị ứng
                               </div>
@@ -516,8 +560,8 @@ export function PatientDatabaseTable({
                         </div>
                       </td>
 
-                      {/* Col 2: Status (Inline Quick Select) */}
-                      <td className="px-3 py-3">
+                      {/* Col 2: Status */}
+                      <td className={cn('px-3 py-3', cellBorder)}>
                         <select
                           aria-label={`Trạng thái của ${patient.fullName}`}
                           value={patient.status}
@@ -529,7 +573,7 @@ export function PatientDatabaseTable({
                             })
                           }
                           className={cn(
-                            'max-w-full rounded-full border px-2 py-1 text-[11px] font-medium cursor-pointer focus:outline-none',
+                            'max-w-full rounded-full border px-2 py-1 text-[11px] font-semibold cursor-pointer focus:outline-none',
                             statusMeta.badgeClass,
                           )}
                         >
@@ -551,8 +595,8 @@ export function PatientDatabaseTable({
                                 className={cn(
                                   'font-mono-num rounded px-1.5 py-0.5 text-[10px] font-semibold',
                                   al.severity === 'danger'
-                                    ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                    : 'bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300',
+                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
+                                    : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300',
                                 )}
                               >
                                 {al.label} {al.value}
@@ -563,7 +607,7 @@ export function PatientDatabaseTable({
                       </td>
 
                       {/* Col 3: Diagnosis + TNM + Stage + Biomarkers */}
-                      <td className="px-3 py-3 space-y-1.5">
+                      <td className={cn('px-3 py-3 space-y-1.5', cellBorder)}>
                         <div className="font-medium text-slate-800 dark:text-slate-100 leading-snug line-clamp-2">
                           {patient.diagnosis.primarySite || (
                             <span className="italic text-slate-400">Chưa nhập chẩn đoán</span>
@@ -571,23 +615,23 @@ export function PatientDatabaseTable({
                         </div>
                         <div className="flex flex-wrap gap-1">
                           {patient.diagnosis.tnm && (
-                            <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            <span className="font-mono-num rounded border border-slate-300 bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                               {patient.diagnosis.tnm}
                             </span>
                           )}
                           {patient.diagnosis.stage && (
-                            <span className="rounded bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                            <span className="rounded border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300">
                               GĐ {patient.diagnosis.stage}
                             </span>
                           )}
                           {patient.diagnosis.ecog !== undefined && (
-                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
                               ECOG {patient.diagnosis.ecog}
                             </span>
                           )}
                         </div>
                         {patient.diagnosis.biomarkers.length > 0 && (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                          <div className="text-[11px] text-slate-600 dark:text-slate-400 line-clamp-1">
                             {patient.diagnosis.biomarkers
                               .slice(0, 3)
                               .map((b) => `${b.name}: ${b.value}`)
@@ -597,14 +641,14 @@ export function PatientDatabaseTable({
                       </td>
 
                       {/* Col 4: Active Treatment */}
-                      <td className="px-3 py-3">
+                      <td className={cn('px-3 py-3', cellBorder)}>
                         {treatment ? (
                           <div className="space-y-1">
                             <div className="font-medium text-slate-800 dark:text-slate-100 leading-snug line-clamp-2">
                               {treatment.primary}
                             </div>
                             {treatment.progress && (
-                              <Badge className="font-mono-num border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                              <Badge className="font-mono-num border-slate-300 bg-slate-100 text-slate-800 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
                                 {treatment.progress}
                               </Badge>
                             )}
@@ -615,16 +659,16 @@ export function PatientDatabaseTable({
                       </td>
 
                       {/* Col 5: Active Issues + Quick [Thêm] & [Làm mới] */}
-                      <td className="px-3 py-3">
+                      <td className={cn('px-3 py-3', cellBorder)}>
                         <div className="space-y-1.5">
-                          {openIssues.length === 0 ? (
+                          {openIssues.length === 0 && !patient.activeIssuesFreeNote?.trim() ? (
                             <span className="italic text-slate-400">Không có</span>
                           ) : (
-                            <ul className="space-y-1">
+                            <div className="space-y-1">
                               {openIssues.map((iss) => (
-                                <li
+                                <div
                                   key={iss.id}
-                                  className="flex items-start justify-between gap-1 rounded-md bg-amber-50/70 px-2 py-1 text-[11px] text-slate-800 dark:bg-amber-950/30 dark:text-slate-200"
+                                  className="flex items-start justify-between gap-1 rounded-md border border-amber-200/80 bg-amber-50/80 px-2 py-1 text-[11px] text-slate-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-slate-200"
                                 >
                                   <span className="leading-snug">
                                     {iss.title}
@@ -650,9 +694,14 @@ export function PatientDatabaseTable({
                                   >
                                     ×
                                   </button>
-                                </li>
+                                </div>
                               ))}
-                            </ul>
+                              {patient.activeIssuesFreeNote?.trim() && (
+                                <p className="text-[11px] text-slate-700 dark:text-slate-300 line-clamp-2 whitespace-pre-line">
+                                  {patient.activeIssuesFreeNote}
+                                </p>
+                              )}
+                            </div>
                           )}
 
                           {isAddingHere('issue') ? (
@@ -661,7 +710,7 @@ export function PatientDatabaseTable({
                                 e.preventDefault()
                                 submitInlineAdd(patient, 'issue')
                               }}
-                              className="space-y-1.5 rounded-lg border border-sky-300 bg-white p-2 shadow-xs dark:border-sky-700 dark:bg-slate-950"
+                              className="space-y-1.5 rounded-lg border border-sky-400 bg-white p-2 shadow-xs dark:border-sky-700 dark:bg-slate-950"
                             >
                               <input
                                 autoFocus
@@ -669,7 +718,7 @@ export function PatientDatabaseTable({
                                 value={draftText}
                                 onChange={(e) => setDraftText(e.target.value)}
                                 placeholder="Triệu chứng / độc tính..."
-                                className="w-full rounded border border-slate-200 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
                               />
                               <datalist id="table-issue-presets">
                                 {ACTIVE_ISSUE_PRESETS.map((p) => (
@@ -680,7 +729,7 @@ export function PatientDatabaseTable({
                                 <select
                                   value={draftGrade}
                                   onChange={(e) => setDraftGrade(e.target.value)}
-                                  className="h-6 rounded border border-slate-200 px-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
+                                  className="h-6 rounded border border-slate-300 px-1 text-[11px] dark:border-slate-700 dark:bg-slate-900"
                                 >
                                   <option value="">CTCAE</option>
                                   <option value="1">G1</option>
@@ -705,17 +754,20 @@ export function PatientDatabaseTable({
                             <CellQuickActions
                               onAdd={() => openInlineAdd(patient.id, 'issue')}
                               onReset={() => handleResetField(patient, 'issue')}
-                              canReset={openIssues.length > 0}
+                              canReset={
+                                openIssues.length > 0 ||
+                                Boolean(patient.activeIssuesFreeNote?.trim())
+                              }
                             />
                           )}
                         </div>
                       </td>
 
                       {/* Col 6: Pinned Quick Note + Quick [Thêm] & [Làm mới] */}
-                      <td className="px-3 py-3">
+                      <td className={cn('px-3 py-3', cellBorder)}>
                         <div className="space-y-1.5">
                           {patient.pinnedRoundNote?.trim() ? (
-                            <p className="whitespace-pre-line text-[11.5px] leading-relaxed text-slate-700 dark:text-slate-200 line-clamp-4">
+                            <p className="whitespace-pre-line text-[11.5px] leading-relaxed text-slate-800 dark:text-slate-200 line-clamp-4">
                               {patient.pinnedRoundNote}
                             </p>
                           ) : (
@@ -728,7 +780,7 @@ export function PatientDatabaseTable({
                                 e.preventDefault()
                                 submitInlineAdd(patient, 'note')
                               }}
-                              className="space-y-1.5 rounded-lg border border-sky-300 bg-white p-2 shadow-xs dark:border-sky-700 dark:bg-slate-950"
+                              className="space-y-1.5 rounded-lg border border-sky-400 bg-white p-2 shadow-xs dark:border-sky-700 dark:bg-slate-950"
                             >
                               <textarea
                                 autoFocus
@@ -736,7 +788,7 @@ export function PatientDatabaseTable({
                                 value={draftText}
                                 onChange={(e) => setDraftText(e.target.value)}
                                 placeholder="Thêm ghi chú đi buồng..."
-                                className="w-full rounded border border-slate-200 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
                               />
                               <div className="flex items-center gap-1">
                                 <Button type="submit" size="xs" className="h-6 px-2 text-[11px]">
@@ -762,47 +814,38 @@ export function PatientDatabaseTable({
                         </div>
                       </td>
 
-                      {/* Col 7: Plan & Today's Tasks + Quick [Thêm] & [Làm mới] */}
-                      <td className="px-3 py-3">
+                      {/* Col 7: Plan & Today's Tasks (with Checkbox AFTER each task!) */}
+                      <td className={cn('px-3 py-3', cellBorder)}>
                         <div className="space-y-1.5">
                           {sortedPlans.length === 0 ? (
                             <span className="italic text-slate-400">Chưa có kế hoạch</span>
                           ) : (
-                            <ul className="space-y-1">
+                            <ul className="space-y-1.5">
                               {sortedPlans.slice(0, 4).map((pl) => {
                                 const due = compareDueDate(pl.dueDate)
                                 return (
-                                  <li key={pl.id} className="flex items-start gap-1.5 text-[11px]">
-                                    <button
-                                      type="button"
-                                      onClick={() => handleTogglePlanItem(patient, pl.id)}
-                                      className="mt-0.5 shrink-0 cursor-pointer"
-                                      aria-label="Đánh dấu hoàn thành"
-                                    >
-                                      {pl.done ? (
-                                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
-                                      ) : (
-                                        <Circle className="h-3.5 w-3.5 text-slate-300 dark:text-slate-600" />
-                                      )}
-                                    </button>
+                                  <li
+                                    key={pl.id}
+                                    className="flex items-start justify-between gap-2 text-[11px]"
+                                  >
                                     <span
                                       className={cn(
                                         'flex-1 leading-snug',
                                         pl.done
                                           ? 'line-through text-slate-400'
-                                          : 'text-slate-700 dark:text-slate-200',
+                                          : 'text-slate-800 dark:text-slate-200',
                                       )}
                                     >
-                                      {pl.title}
+                                      • {pl.title}
                                       {pl.dueDate && !pl.done && (
                                         <span
                                           className={cn(
-                                            'ml-1 font-mono-num rounded px-1 py-0.2 text-[10px] font-medium',
+                                            'ml-1 font-mono-num rounded px-1 py-0.2 text-[10px] font-semibold',
                                             due === 'overdue'
                                               ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
                                               : due === 'today'
                                                 ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
-                                                : 'text-slate-400',
+                                                : 'text-slate-500',
                                           )}
                                         >
                                           {due === 'today'
@@ -811,11 +854,19 @@ export function PatientDatabaseTable({
                                         </span>
                                       )}
                                     </span>
+                                    <input
+                                      type="checkbox"
+                                      checked={pl.done}
+                                      onChange={() => handleTogglePlanItem(patient, pl.id)}
+                                      title="Tích nếu đã hoàn thành"
+                                      aria-label={`Hoàn thành: ${pl.title}`}
+                                      className="mt-0.5 h-4 w-4 shrink-0 rounded border-2 border-slate-400 accent-emerald-600 cursor-pointer"
+                                    />
                                   </li>
                                 )
                               })}
                               {sortedPlans.length > 4 && (
-                                <li className="text-[10px] text-slate-400 pl-5">
+                                <li className="text-[10px] text-slate-400">
                                   +{sortedPlans.length - 4} việc khác...
                                 </li>
                               )}
@@ -828,21 +879,21 @@ export function PatientDatabaseTable({
                                 e.preventDefault()
                                 submitInlineAdd(patient, 'plan')
                               }}
-                              className="space-y-1.5 rounded-lg border border-sky-300 bg-white p-2 shadow-xs dark:border-sky-700 dark:bg-slate-950"
+                              className="space-y-1.5 rounded-lg border border-sky-400 bg-white p-2 shadow-xs dark:border-sky-700 dark:bg-slate-950"
                             >
                               <input
                                 autoFocus
                                 value={draftText}
                                 onChange={(e) => setDraftText(e.target.value)}
                                 placeholder="Việc cần làm / hẹn khám..."
-                                className="w-full rounded border border-slate-200 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
+                                className="w-full rounded border border-slate-300 px-2 py-1 text-xs focus:border-sky-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900"
                               />
                               <div className="flex items-center gap-1">
                                 <input
                                   type="date"
                                   value={draftDate}
                                   onChange={(e) => setDraftDate(e.target.value)}
-                                  className="h-6 rounded border border-slate-200 px-1 font-mono-num text-[10px] dark:border-slate-700 dark:bg-slate-900"
+                                  className="h-6 rounded border border-slate-300 px-1 font-mono-num text-[10px] dark:border-slate-700 dark:bg-slate-900"
                                 />
                                 <Button type="submit" size="xs" className="h-6 px-2 text-[11px]">
                                   Lưu
@@ -867,8 +918,8 @@ export function PatientDatabaseTable({
                         </div>
                       </td>
 
-                      {/* Col 8: Open Specific Patient Page + 1-Tap Copy */}
-                      <td className="px-3 py-3 text-right">
+                      {/* Col 8: Open Detail + 1-Tap Copy + Permanent Delete Row */}
+                      <td className="px-2.5 py-3 text-right">
                         <div className="flex flex-col items-end gap-1.5">
                           <Button
                             size="xs"
@@ -898,6 +949,39 @@ export function PatientDatabaseTable({
                               </>
                             )}
                           </Button>
+
+                          {confirmDeleteId === patient.id ? (
+                            <div className="flex w-full gap-1 pt-0.5">
+                              <Button
+                                size="xs"
+                                variant="danger"
+                                className="flex-1 px-1.5 text-[10px]"
+                                onClick={() => {
+                                  onDeletePatient(patient.id)
+                                  setConfirmDeleteId(null)
+                                }}
+                              >
+                                Xóa hẳn
+                              </Button>
+                              <Button
+                                size="xs"
+                                variant="ghost"
+                                className="px-1.5 text-[10px]"
+                                onClick={() => setConfirmDeleteId(null)}
+                              >
+                                Hủy
+                              </Button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteId(patient.id)}
+                              className="inline-flex w-full items-center justify-center gap-1 rounded-md border border-rose-200 bg-rose-50/70 px-2 py-1 text-[11px] font-medium text-rose-700 hover:bg-rose-100 dark:border-rose-900/70 dark:bg-rose-950/40 dark:text-rose-300 dark:hover:bg-rose-950/70 cursor-pointer"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              Xóa BN
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -933,7 +1017,7 @@ function FilterPill({
         'inline-flex shrink-0 items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer',
         active
           ? 'border-sky-600 bg-sky-600 text-white dark:border-sky-400 dark:bg-sky-500 dark:text-slate-950'
-          : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800',
+          : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800',
       )}
     >
       {dotClass && (
@@ -966,7 +1050,7 @@ function CellQuickActions({
       <button
         type="button"
         onClick={onAdd}
-        className="inline-flex items-center gap-0.5 rounded-md border border-sky-200 bg-sky-50/80 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800/70 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-900/60 cursor-pointer"
+        className="inline-flex items-center gap-0.5 rounded-md border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 dark:hover:bg-sky-900/60 cursor-pointer"
       >
         <Plus className="h-2.5 w-2.5" />
         Thêm
@@ -976,7 +1060,7 @@ function CellQuickActions({
         onClick={onReset}
         disabled={!canReset}
         title="Xóa nhanh để nhập thông tin mới"
-        className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 disabled:pointer-events-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-rose-900 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 cursor-pointer"
+        className="inline-flex items-center gap-0.5 rounded-md border border-slate-300 bg-white px-1.5 py-0.5 text-[10px] font-medium text-slate-600 hover:border-rose-300 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 disabled:pointer-events-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-rose-900 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 cursor-pointer"
       >
         <RotateCcw className="h-2.5 w-2.5" />
         Làm mới
