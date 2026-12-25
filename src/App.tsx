@@ -1,0 +1,486 @@
+import * as React from 'react'
+import {
+  Calculator,
+  CalendarClock,
+  Database,
+  FileUp,
+  Moon,
+  Plus,
+  Stethoscope,
+  Sun,
+  Users,
+} from 'lucide-react'
+import type { Patient } from '@/types/patient'
+import { createDemoPatients } from '@/data/demoPatients'
+import {
+  applyTheme,
+  createId,
+  loadPatients,
+  loadTheme,
+  savePatients,
+} from '@/lib/storage'
+import type { ExtractedClinicalData } from '@/lib/clinicalExtractor'
+import { getTodayIso } from '@/lib/handoverSummary'
+import { QuickCardView, type FilterKey } from '@/components/QuickCardView'
+import { PatientDetailView } from '@/components/PatientDetailView'
+import { PatientFormModal } from '@/components/PatientFormModal'
+import { SmartImportModal, type ImportSelection } from '@/components/SmartImportModal'
+import { CalculatorsDrawer } from '@/components/CalculatorsDrawer'
+import { SettingsBackupModal } from '@/components/SettingsBackupModal'
+import { Button } from '@/components/ui/primitives'
+import { cn } from '@/lib/utils'
+
+function mergeExtractedIntoPatient(
+  base: Patient,
+  extracted: ExtractedClinicalData,
+  selection: ImportSelection,
+): Patient {
+  const now = new Date().toISOString()
+  const next: Patient = {
+    ...base,
+    diagnosis: { ...base.diagnosis, biomarkers: [...base.diagnosis.biomarkers] },
+    labs: [...base.labs],
+    tumorMarkers: [...base.tumorMarkers],
+    imaging: [...base.imaging],
+    updatedAt: now,
+  }
+
+  if (selection.applyDemographics) {
+    if (extracted.patientCode && !next.patientCode) next.patientCode = extracted.patientCode
+    if (extracted.fullName && (!next.fullName || next.fullName === 'Bệnh nhân mới')) {
+      next.fullName = extracted.fullName
+    }
+    if (extracted.birthYear && !next.birthYear) next.birthYear = extracted.birthYear
+    if (extracted.gender && !next.gender) next.gender = extracted.gender
+  }
+
+  if (selection.applyDiagnosis) {
+    if (extracted.primarySite) next.diagnosis.primarySite = extracted.primarySite
+    if (extracted.pathology) next.diagnosis.pathology = extracted.pathology
+    if (extracted.histologicGrade) next.diagnosis.histologicGrade = extracted.histologicGrade
+    if (extracted.tnmType) next.diagnosis.tnmType = extracted.tnmType
+    if (extracted.tnm) next.diagnosis.tnm = extracted.tnm
+    if (extracted.stage) next.diagnosis.stage = extracted.stage
+    if (extracted.ecog !== undefined) next.diagnosis.ecog = extracted.ecog
+  }
+
+  if (selection.applyBiomarkers && extracted.biomarkers.length > 0) {
+    for (const bm of extracted.biomarkers) {
+      const idx = next.diagnosis.biomarkers.findIndex(
+        (existing) => existing.name.toLowerCase() === bm.name.toLowerCase(),
+      )
+      if (idx >= 0) {
+        next.diagnosis.biomarkers[idx] = { ...bm, id: next.diagnosis.biomarkers[idx].id }
+      } else {
+        next.diagnosis.biomarkers.push(bm)
+      }
+    }
+  }
+
+  if (selection.applyLabPanel && extracted.labPanel) {
+    next.labs.unshift({
+      id: createId('lab'),
+      date: extracted.labPanel.date || getTodayIso(),
+      wbc: extracted.labPanel.wbc,
+      anc: extracted.labPanel.anc,
+      neutrophilPct: extracted.labPanel.neutrophilPct,
+      hb: extracted.labPanel.hb,
+      plt: extracted.labPanel.plt,
+      creatinine: extracted.labPanel.creatinine,
+      egfr: extracted.labPanel.egfr,
+      ast: extracted.labPanel.ast,
+      alt: extracted.labPanel.alt,
+      bilirubinTotal: extracted.labPanel.bilirubinTotal,
+    })
+  }
+
+  if (selection.applyTumorMarkers && extracted.tumorMarkers.length > 0) {
+    next.tumorMarkers.push(...extracted.tumorMarkers)
+  }
+
+  if (selection.applyImaging && extracted.imaging) {
+    next.imaging.unshift({
+      id: createId('img'),
+      ...extracted.imaging,
+    })
+  }
+
+  return next
+}
+
+export default function App() {
+  const [patients, setPatients] = React.useState<Patient[]>(() => loadPatients())
+  const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const [filter, setFilter] = React.useState<FilterKey>('all')
+  const [searchQuery, setSearchQuery] = React.useState('')
+  const [theme, setTheme] = React.useState<'light' | 'dark'>(() => loadTheme())
+
+  const [formOpen, setFormOpen] = React.useState(false)
+  const [editingPatient, setEditingPatient] = React.useState<Patient | null>(null)
+  const [importOpen, setImportOpen] = React.useState(false)
+  const [calcOpen, setCalcOpen] = React.useState(false)
+  const [settingsOpen, setSettingsOpen] = React.useState(false)
+  const [toast, setToast] = React.useState<string | null>(null)
+
+  React.useEffect(() => {
+    savePatients(patients)
+  }, [patients])
+
+  React.useEffect(() => {
+    applyTheme(theme)
+  }, [theme])
+
+  const showToast = (msg: string) => {
+    setToast(msg)
+    window.setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2600)
+  }
+
+  const activePatient = React.useMemo(
+    () => patients.find((p) => p.id === selectedId) ?? null,
+    [patients, selectedId],
+  )
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))
+  }
+
+  const handleSavePatient = (saved: Patient) => {
+    setPatients((prev) => {
+      const exists = prev.some((p) => p.id === saved.id)
+      return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [saved, ...prev]
+    })
+    setSelectedId(saved.id)
+    showToast(editingPatient ? 'Đã cập nhật hồ sơ bệnh nhân.' : 'Đã tạo hồ sơ bệnh nhân mới.')
+    setEditingPatient(null)
+  }
+
+  const handleUpdatePatient = (updated: Patient) => {
+    setPatients((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
+  }
+
+  const handleDeletePatient = (id: string) => {
+    setPatients((prev) => prev.filter((p) => p.id !== id))
+    setSelectedId(null)
+    showToast('Đã xóa hồ sơ bệnh nhân.')
+  }
+
+  const handleTogglePriority = (id: string) => {
+    setPatients((prev) =>
+      prev.map((p) => {
+        if (p.id !== id) return p
+        const next =
+          p.priority === 'normal'
+            ? 'starred'
+            : p.priority === 'starred'
+              ? 'urgent'
+              : 'normal'
+        return { ...p, priority: next, updatedAt: new Date().toISOString() }
+      }),
+    )
+  }
+
+  const handleApplyExtracted = (
+    extracted: ExtractedClinicalData,
+    selection: ImportSelection,
+  ) => {
+    if (activePatient) {
+      const merged = mergeExtractedIntoPatient(activePatient, extracted, selection)
+      handleUpdatePatient(merged)
+      showToast('Đã điền dữ liệu trích xuất vào hồ sơ hiện tại.')
+    } else {
+      const now = new Date().toISOString()
+      const blank: Patient = {
+        id: createId('pt'),
+        patientCode: extracted.patientCode || '',
+        fullName: extracted.fullName || 'Bệnh nhân mới',
+        status: 'inpatient',
+        priority: 'normal',
+        diagnosis: { biomarkers: [] },
+        treatments: [],
+        tumorMarkers: [],
+        labs: [],
+        imaging: [],
+        activeIssues: [],
+        planItems: [],
+        createdAt: now,
+        updatedAt: now,
+      }
+      const created = mergeExtractedIntoPatient(blank, extracted, selection)
+      setPatients((prev) => [created, ...prev])
+      setSelectedId(created.id)
+      showToast('Đã tạo hồ sơ mới từ tài liệu trích xuất.')
+    }
+  }
+
+  const handleImportJson = (incoming: Patient[], mode: 'merge' | 'replace') => {
+    if (mode === 'replace') {
+      setPatients(incoming)
+      setSelectedId(null)
+    } else {
+      setPatients((prev) => {
+        const map = new Map(prev.map((p) => [p.id, p]))
+        for (const item of incoming) {
+          map.set(item.id, item)
+        }
+        return Array.from(map.values())
+      })
+    }
+  }
+
+  const handleClearDemoData = () => {
+    setPatients((prev) => prev.filter((p) => !p.id.startsWith('pt_demo_')))
+    if (selectedId?.startsWith('pt_demo_')) setSelectedId(null)
+    showToast('Đã xóa 3 hồ sơ mẫu.')
+  }
+
+  const handleRestoreDemoData = () => {
+    const demo = createDemoPatients()
+    setPatients((prev) => {
+      const existingIds = new Set(prev.map((p) => p.id))
+      const toAdd = demo.filter((d) => !existingIds.has(d.id))
+      return [...toAdd, ...prev]
+    })
+    showToast('Đã nạp lại dữ liệu mẫu.')
+  }
+
+  return (
+    <div className="min-h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
+      {/* Sticky Minimal Clinical Top Bar */}
+      <header className="glass-header sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80">
+        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-3 sm:px-6">
+          <button
+            type="button"
+            onClick={() => setSelectedId(null)}
+            className="flex items-center gap-2.5 text-left cursor-pointer group"
+          >
+            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-600 text-white shadow-xs group-hover:bg-sky-700 transition-colors dark:bg-sky-500 dark:text-slate-950">
+              <Stethoscope className="h-5 w-5" />
+            </div>
+            <div>
+              <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white leading-none">
+                MyHsoft
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-none">
+                Hồ sơ Ung thư • Nội trú
+              </div>
+            </div>
+          </button>
+
+          {/* Desktop Action Buttons */}
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setImportOpen(true)}
+              className="hidden sm:inline-flex"
+            >
+              <FileUp className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+              Đọc PDF / Ảnh
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCalcOpen(true)}
+              className="hidden sm:inline-flex"
+            >
+              <Calculator className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+              BSA / CrCl
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={handleToggleTheme}
+              aria-label="Chuyển chế độ Sáng / Tối"
+            >
+              {theme === 'dark' ? (
+                <Sun className="h-4.5 w-4.5 text-amber-400" />
+              ) : (
+                <Moon className="h-4.5 w-4.5 text-slate-600" />
+              )}
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setSettingsOpen(true)}
+              aria-label="Sao lưu và Cài đặt"
+              className="hidden sm:inline-flex"
+            >
+              <Database className="h-4.5 w-4.5" />
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => {
+                setEditingPatient(null)
+                setFormOpen(true)
+              }}
+              className="hidden sm:inline-flex"
+            >
+              <Plus className="h-4 w-4" />
+              Thêm BN
+            </Button>
+          </div>
+        </div>
+      </header>
+
+      {/* Main Content Area */}
+      <main className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 pb-24 sm:px-6 sm:py-6 sm:pb-10">
+        {activePatient ? (
+          <PatientDetailView
+            patient={activePatient}
+            onBack={() => setSelectedId(null)}
+            onUpdate={handleUpdatePatient}
+            onEditFull={() => {
+              setEditingPatient(activePatient)
+              setFormOpen(true)
+            }}
+            onDelete={() => handleDeletePatient(activePatient.id)}
+            onOpenImport={() => setImportOpen(true)}
+            onOpenCalculators={() => setCalcOpen(true)}
+          />
+        ) : (
+          <QuickCardView
+            patients={patients}
+            filter={filter}
+            onFilterChange={setFilter}
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            onSelectPatient={(id) => setSelectedId(id)}
+            onTogglePriority={handleTogglePriority}
+            onCreateNew={() => {
+              setEditingPatient(null)
+              setFormOpen(true)
+            }}
+          />
+        )}
+      </main>
+
+      {/* Mobile One-Handed Bottom Navigation Bar */}
+      <nav
+        aria-label="Điều hướng nhanh trên điện thoại"
+        className="glass-header fixed inset-x-0 bottom-0 z-30 border-t border-slate-200/90 dark:border-slate-800/90 sm:hidden pb-safe"
+      >
+        <div className="grid grid-cols-5 items-center px-1 pt-1.5">
+          <MobileNavItem
+            active={!activePatient && filter !== 'due_today'}
+            icon={<Users className="h-5 w-5" />}
+            label="Danh sách"
+            onClick={() => {
+              setSelectedId(null)
+              if (filter === 'due_today') setFilter('all')
+            }}
+          />
+          <MobileNavItem
+            active={!activePatient && filter === 'due_today'}
+            icon={<CalendarClock className="h-5 w-5" />}
+            label="Hôm nay"
+            onClick={() => {
+              setSelectedId(null)
+              setFilter('due_today')
+            }}
+          />
+          <button
+            type="button"
+            onClick={() => {
+              setEditingPatient(null)
+              setFormOpen(true)
+            }}
+            className="flex flex-col items-center justify-center -mt-4 cursor-pointer"
+          >
+            <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-sky-600 text-white shadow-lg shadow-sky-600/30 dark:bg-sky-500 dark:text-slate-950">
+              <Plus className="h-6 w-6" />
+            </span>
+            <span className="mt-0.5 text-[10px] font-semibold text-sky-700 dark:text-sky-400">
+              Thêm BN
+            </span>
+          </button>
+          <MobileNavItem
+            active={calcOpen}
+            icon={<Calculator className="h-5 w-5" />}
+            label="Tính nhanh"
+            onClick={() => setCalcOpen(true)}
+          />
+          <MobileNavItem
+            active={settingsOpen}
+            icon={<Database className="h-5 w-5" />}
+            label="Sao lưu"
+            onClick={() => setSettingsOpen(true)}
+          />
+        </div>
+      </nav>
+
+      {/* Modals & Drawers */}
+      <PatientFormModal
+        open={formOpen}
+        onOpenChange={setFormOpen}
+        initialPatient={editingPatient}
+        onSave={handleSavePatient}
+        onRequestSmartImport={() => {
+          setFormOpen(false)
+          setImportOpen(true)
+        }}
+      />
+
+      <SmartImportModal
+        open={importOpen}
+        onOpenChange={setImportOpen}
+        onApply={handleApplyExtracted}
+        onOpenSettings={() => setSettingsOpen(true)}
+      />
+
+      <CalculatorsDrawer
+        open={calcOpen}
+        onOpenChange={setCalcOpen}
+        activePatient={activePatient}
+      />
+
+      <SettingsBackupModal
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        patients={patients}
+        theme={theme}
+        onToggleTheme={handleToggleTheme}
+        onImportPatients={handleImportJson}
+        onClearDemoData={handleClearDemoData}
+        onRestoreDemoData={handleRestoreDemoData}
+      />
+
+      {/* Lightweight Toast */}
+      {toast && (
+        <div
+          role="status"
+          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg dark:bg-slate-100 dark:text-slate-900 sm:bottom-6"
+        >
+          {toast}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function MobileNavItem({
+  active,
+  icon,
+  label,
+  onClick,
+}: {
+  active?: boolean
+  icon: React.ReactNode
+  label: string
+  onClick: () => void
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={cn(
+        'flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer',
+        active
+          ? 'text-sky-600 dark:text-sky-400'
+          : 'text-slate-500 dark:text-slate-400',
+      )}
+    >
+      {icon}
+      <span className="text-[10px] font-medium">{label}</span>
+    </button>
+  )
+}

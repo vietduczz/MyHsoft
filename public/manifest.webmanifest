@@ -1,0 +1,17 @@
+{
+  "name": "MyHsoft — Quản lý Bệnh nhân Ung thư",
+  "short_name": "MyHsoft",
+  "description": "Sổ tay hồ sơ bệnh nhân chuyên khoa Ung thư cho Bác sĩ Nội trú",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#f8fafc",
+  "theme_color": "#0284c7",
+  "icons": [
+    {
+      "src": "./icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
