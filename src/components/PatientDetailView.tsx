@@ -1,15 +1,16 @@
 import * as React from 'react'
-import * as Tabs from '@radix-ui/react-tabs'
 import {
   Activity,
   AlertTriangle,
   ArrowLeft,
   Calculator,
   Calendar,
+  CalendarClock,
   Check,
   CheckCircle2,
   Circle,
   ClipboardCopy,
+  ClipboardList,
   Edit3,
   FileUp,
   Flag,
@@ -18,6 +19,7 @@ import {
   MapPin,
   Pin,
   Plus,
+  RotateCcw,
   Scissors,
   Star,
   Syringe,
@@ -46,11 +48,7 @@ import {
   type TreatmentModality,
   type TumorMarkerEntry,
 } from '@/types/patient'
-import {
-  calculateBSA,
-  evaluateLabAlerts,
-  getLabCellSeverity,
-} from '@/lib/clinicalCalculators'
+import { calculateBSA, getLabCellSeverity } from '@/lib/clinicalCalculators'
 import {
   compareDueDate,
   formatShortDate,
@@ -59,13 +57,7 @@ import {
   getTodayIso,
 } from '@/lib/handoverSummary'
 import { createId } from '@/lib/storage'
-import {
-  Button,
-  FieldLabel,
-  Input,
-  Select,
-  Textarea,
-} from '@/components/ui/primitives'
+import { Button, FieldLabel, Input, Select, Textarea } from '@/components/ui/primitives'
 import { MarkerSparkline } from '@/components/ui/Sparkline'
 import { cn } from '@/lib/utils'
 
@@ -77,6 +69,7 @@ export function PatientDetailView({
   onDelete,
   onOpenImport,
   onOpenCalculators,
+  onNotifyUndo,
 }: {
   patient: Patient
   onBack: () => void
@@ -85,17 +78,26 @@ export function PatientDetailView({
   onDelete: () => void
   onOpenImport: () => void
   onOpenCalculators: () => void
+  onNotifyUndo: (message: string, undoAction: () => void) => void
 }) {
-  const [editingNote, setEditingNote] = React.useState(false)
-  const [noteDraft, setNoteDraft] = React.useState(patient.pinnedRoundNote ?? '')
   const [copiedMode, setCopiedMode] = React.useState<'brief' | 'tumor-board' | null>(null)
   const [confirmDelete, setConfirmDelete] = React.useState(false)
 
-  // Quick add states
+  // Quick inline panels
+  const [noteFormMode, setNoteFormMode] = React.useState<'closed' | 'append' | 'edit'>('closed')
+  const [noteDraft, setNoteDraft] = React.useState('')
+
   const [showAddIssue, setShowAddIssue] = React.useState(false)
   const [issueTitle, setIssueTitle] = React.useState('')
-  const [issueGrade, setIssueGrade] = React.useState<string>('')
+  const [issueGrade, setIssueGrade] = React.useState('')
   const [issueNote, setIssueNote] = React.useState('')
+
+  const [showAddTodayTask, setShowAddTodayTask] = React.useState(false)
+  const [todayTaskTitle, setTodayTaskTitle] = React.useState('')
+
+  const [showAddPlan, setShowAddPlan] = React.useState(false)
+  const [planTitle, setPlanTitle] = React.useState('')
+  const [planDate, setPlanDate] = React.useState('')
 
   const [showAddBiomarker, setShowAddBiomarker] = React.useState(false)
   const [bmName, setBmName] = React.useState('ER')
@@ -107,12 +109,12 @@ export function PatientDetailView({
   const [showAddLab, setShowAddLab] = React.useState(false)
   const [showAddImaging, setShowAddImaging] = React.useState(false)
 
-  const [newPlanTitle, setNewPlanTitle] = React.useState('')
-  const [newPlanDate, setNewPlanDate] = React.useState(getTodayIso())
-
   React.useEffect(() => {
-    setNoteDraft(patient.pinnedRoundNote ?? '')
-  }, [patient.id, patient.pinnedRoundNote])
+    setNoteFormMode('closed')
+    setShowAddIssue(false)
+    setShowAddTodayTask(false)
+    setShowAddPlan(false)
+  }, [patient.id])
 
   const patchPatient = (partial: Partial<Patient>) => {
     onUpdate({
@@ -146,14 +148,35 @@ export function PatientDetailView({
     setTimeout(() => setCopiedMode(null), 1800)
   }
 
-  const handleSaveNote = () => {
-    patchPatient({
-      pinnedRoundNote: noteDraft.trim(),
-      pinnedRoundNoteUpdatedAt: new Date().toISOString(),
-    })
-    setEditingNote(false)
+  /* ---- Quick Note Actions ---- */
+  const handleSaveNote = (e: React.FormEvent) => {
+    e.preventDefault()
+    const val = noteDraft.trim()
+    if (noteFormMode === 'append') {
+      if (!val) return
+      const existing = patient.pinnedRoundNote?.trim()
+      patchPatient({
+        pinnedRoundNote: existing ? `${existing}\n• ${val}` : val,
+        pinnedRoundNoteUpdatedAt: new Date().toISOString(),
+      })
+    } else {
+      patchPatient({
+        pinnedRoundNote: val,
+        pinnedRoundNoteUpdatedAt: new Date().toISOString(),
+      })
+    }
+    setNoteDraft('')
+    setNoteFormMode('closed')
   }
 
+  const handleResetNote = () => {
+    if (!patient.pinnedRoundNote?.trim()) return
+    const snapshot = patient
+    patchPatient({ pinnedRoundNote: '', pinnedRoundNoteUpdatedAt: new Date().toISOString() })
+    onNotifyUndo('Đã làm mới Ghi chú nhanh.', () => onUpdate(snapshot))
+  }
+
+  /* ---- Active Issues Actions ---- */
   const handleAddIssue = (e: React.FormEvent) => {
     e.preventDefault()
     if (!issueTitle.trim()) return
@@ -173,18 +196,94 @@ export function PatientDetailView({
     setShowAddIssue(false)
   }
 
-  const handleToggleIssueResolved = (id: string) => {
+  const handleResetIssues = () => {
+    if (patient.activeIssues.length === 0) return
+    const snapshot = patient
+    patchPatient({ activeIssues: [] })
+    onNotifyUndo('Đã làm mới danh sách Vấn đề hiện tại.', () => onUpdate(snapshot))
+  }
+
+  /* ---- Today's Tasks & Upcoming Plan ---- */
+  const isTodayOrOverdue = (p: PlanItem) => {
+    const state = compareDueDate(p.dueDate)
+    return state === 'today' || state === 'overdue'
+  }
+
+  const todayTasks = React.useMemo(
+    () =>
+      patient.planItems
+        .filter(isTodayOrOverdue)
+        .sort((a, b) => Number(a.done) - Number(b.done)),
+    [patient.planItems],
+  )
+
+  const upcomingPlans = React.useMemo(
+    () =>
+      patient.planItems
+        .filter((p) => !isTodayOrOverdue(p))
+        .sort((a, b) => {
+          if (a.done !== b.done) return a.done ? 1 : -1
+          return (a.dueDate || '9999').localeCompare(b.dueDate || '9999')
+        }),
+    [patient.planItems],
+  )
+
+  const handleAddTodayTask = (e?: React.FormEvent, presetTitle?: string) => {
+    e?.preventDefault()
+    const title = (presetTitle ?? todayTaskTitle).trim()
+    if (!title) return
+    const item: PlanItem = {
+      id: createId('pl'),
+      title,
+      dueDate: getTodayIso(),
+      done: false,
+    }
+    patchPatient({ planItems: [item, ...patient.planItems] })
+    setTodayTaskTitle('')
+    if (!presetTitle) setShowAddTodayTask(false)
+  }
+
+  const handleResetTodayTasks = () => {
+    if (todayTasks.length === 0) return
+    const snapshot = patient
+    patchPatient({ planItems: patient.planItems.filter((p) => !isTodayOrOverdue(p)) })
+    onNotifyUndo('Đã làm mới Việc cần làm hôm nay.', () => onUpdate(snapshot))
+  }
+
+  const handleAddUpcomingPlan = (e?: React.FormEvent, presetTitle?: string) => {
+    e?.preventDefault()
+    const title = (presetTitle ?? planTitle).trim()
+    if (!title) return
+    const item: PlanItem = {
+      id: createId('pl'),
+      title,
+      dueDate: planDate || undefined,
+      done: false,
+    }
+    patchPatient({ planItems: [item, ...patient.planItems] })
+    setPlanTitle('')
+    setPlanDate('')
+    if (!presetTitle) setShowAddPlan(false)
+  }
+
+  const handleResetUpcomingPlans = () => {
+    if (upcomingPlans.length === 0) return
+    const snapshot = patient
+    patchPatient({ planItems: patient.planItems.filter(isTodayOrOverdue) })
+    onNotifyUndo('Đã làm mới Kế hoạch tiếp theo.', () => onUpdate(snapshot))
+  }
+
+  const handleTogglePlan = (id: string) => {
     patchPatient({
-      activeIssues: patient.activeIssues.map((i) =>
-        i.id === id ? { ...i, resolved: !i.resolved, updatedAt: new Date().toISOString() } : i,
-      ),
+      planItems: patient.planItems.map((p) => (p.id === id ? { ...p, done: !p.done } : p)),
     })
   }
 
-  const handleDeleteIssue = (id: string) => {
-    patchPatient({ activeIssues: patient.activeIssues.filter((i) => i.id !== id) })
+  const handleDeletePlan = (id: string) => {
+    patchPatient({ planItems: patient.planItems.filter((p) => p.id !== id) })
   }
 
+  /* ---- Biomarkers & Treatments ---- */
   const handleAddBiomarker = (e: React.FormEvent) => {
     e.preventDefault()
     if (!bmName.trim() || !bmValue.trim()) return
@@ -204,65 +303,28 @@ export function PatientDetailView({
     setShowAddBiomarker(false)
   }
 
-  const handleDeleteBiomarker = (id: string) => {
-    patchPatient({
-      diagnosis: {
-        ...patient.diagnosis,
-        biomarkers: patient.diagnosis.biomarkers.filter((b) => b.id !== id),
-      },
-    })
-  }
-
   const handleIncrementTreatment = (id: string, delta: number) => {
     patchPatient({
       treatments: patient.treatments.map((t) => {
         if (t.id !== id) return t
         if (t.modality === 'systemic') {
-          const next = Math.max(0, (t.cyclesCompleted ?? 0) + delta)
           return {
             ...t,
-            cyclesCompleted: next,
+            cyclesCompleted: Math.max(0, (t.cyclesCompleted ?? 0) + delta),
             lastCycleDate: delta > 0 ? getTodayIso() : t.lastCycleDate,
           }
         }
         if (t.modality === 'radiotherapy') {
-          const next = Math.max(0, (t.fractionsCompleted ?? 0) + delta)
-          return { ...t, fractionsCompleted: next }
+          return {
+            ...t,
+            fractionsCompleted: Math.max(0, (t.fractionsCompleted ?? 0) + delta),
+          }
         }
         return t
       }),
     })
   }
 
-  const handleDeleteTreatment = (id: string) => {
-    patchPatient({ treatments: patient.treatments.filter((t) => t.id !== id) })
-  }
-
-  const handleAddPlan = (e?: React.FormEvent, presetTitle?: string) => {
-    e?.preventDefault()
-    const title = (presetTitle ?? newPlanTitle).trim()
-    if (!title) return
-    const item: PlanItem = {
-      id: createId('pl'),
-      title,
-      dueDate: newPlanDate || undefined,
-      done: false,
-    }
-    patchPatient({ planItems: [item, ...patient.planItems] })
-    if (!presetTitle) setNewPlanTitle('')
-  }
-
-  const handleTogglePlan = (id: string) => {
-    patchPatient({
-      planItems: patient.planItems.map((p) => (p.id === id ? { ...p, done: !p.done } : p)),
-    })
-  }
-
-  const handleDeletePlan = (id: string) => {
-    patchPatient({ planItems: patient.planItems.filter((p) => p.id !== id) })
-  }
-
-  // Group tumor markers by name for sparkline cards
   const markerGroups = React.useMemo(() => {
     const map = new Map<string, TumorMarkerEntry[]>()
     for (const m of patient.tumorMarkers) {
@@ -277,84 +339,75 @@ export function PatientDetailView({
     () => [...patient.labs].sort((a, b) => b.date.localeCompare(a.date)),
     [patient.labs],
   )
-  const latestLabAlerts = evaluateLabAlerts(sortedLabs[0])
+  const latestLab = sortedLabs[0]
+  const latestAnc =
+    latestLab?.anc ??
+    (latestLab?.wbc !== undefined && latestLab?.neutrophilPct !== undefined
+      ? Math.round(((latestLab.wbc * latestLab.neutrophilPct) / 100) * 100) / 100
+      : undefined)
+
   const sortedImaging = React.useMemo(
     () => [...patient.imaging].sort((a, b) => b.date.localeCompare(a.date)),
     [patient.imaging],
   )
   const openIssues = patient.activeIssues.filter((i) => !i.resolved)
   const resolvedIssues = patient.activeIssues.filter((i) => i.resolved)
-  const openPlansCount = patient.planItems.filter((p) => !p.done).length
+
+  const scrollToSection = (id: string) => {
+    document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  }
 
   return (
     <div className="space-y-4">
-      {/* Sticky Top Identity & Quick Actions Bar */}
-      <div className="clinical-card rounded-2xl p-3.5 sm:p-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex items-start gap-2.5 min-w-0">
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={onBack}
-              aria-label="Quay lại danh sách"
-              className="shrink-0 -ml-1"
-            >
-              <ArrowLeft className="h-4.5 w-4.5" />
+      {/* Top Patient Header Bar */}
+      <div className="clinical-card rounded-xl p-3.5 sm:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <Button variant="outline" size="sm" onClick={onBack} className="shrink-0">
+              <ArrowLeft className="h-4 w-4" />
+              Bảng BN
             </Button>
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-lg font-bold text-slate-900 dark:text-white leading-tight">
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
                   {patient.fullName}
                 </h2>
                 {patient.patientCode && (
-                  <span className="font-mono-num rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
                     {patient.patientCode}
                   </span>
                 )}
                 {(age !== null || patient.gender) && (
                   <span className="text-xs text-slate-500 dark:text-slate-400">
-                    {[age !== null ? `${age} tuổi` : null, patient.gender].filter(Boolean).join(' • ')}
+                    {[age !== null ? `${age}T` : null, patient.gender].filter(Boolean).join('/')}
                   </span>
                 )}
-              </div>
-              <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                 {patient.location && (
-                  <span className="inline-flex items-center gap-1">
-                    <MapPin className="h-3.5 w-3.5 text-slate-400" />
+                  <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
+                    <MapPin className="h-3 w-3 text-slate-400" />
                     {patient.location}
                   </span>
-                )}
-                {patient.diagnosis.tnm && (
-                  <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
-                    {patient.diagnosis.tnmType ? `${patient.diagnosis.tnmType}: ` : ''}
-                    {patient.diagnosis.tnm}
-                  </span>
-                )}
-                {patient.diagnosis.stage && (
-                  <span className="font-semibold text-sky-700 dark:text-sky-300">
-                    GĐ {patient.diagnosis.stage}
-                  </span>
-                )}
-                {patient.diagnosis.ecog !== undefined && (
-                  <span>ECOG {patient.diagnosis.ecog}</span>
                 )}
               </div>
             </div>
           </div>
 
-          {/* 1-Tap Controls */}
           <div className="flex flex-wrap items-center gap-1.5">
             <select
               aria-label="Đổi trạng thái điều trị"
               value={patient.status}
               onChange={(e) => patchPatient({ status: e.target.value as PatientStatus })}
               className={cn(
-                'h-8.5 rounded-lg border px-2.5 text-xs font-semibold cursor-pointer focus:outline-none',
+                'h-8 rounded-lg border px-2 text-xs font-semibold cursor-pointer focus:outline-none',
                 statusMeta.badgeClass,
               )}
             >
               {PATIENT_STATUS_LIST.map((st) => (
-                <option key={st.value} value={st.value} className="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100">
+                <option
+                  key={st.value}
+                  value={st.value}
+                  className="bg-white text-slate-900 dark:bg-slate-900 dark:text-slate-100"
+                >
                   {st.label}
                 </option>
               ))}
@@ -365,522 +418,768 @@ export function PatientDetailView({
               size="icon"
               onClick={cyclePriority}
               title="Đổi ưu tiên (Bình thường → Sao → Cờ đỏ)"
-              className="h-8.5 w-8.5"
+              className="h-8 w-8"
             >
               {patient.priority === 'urgent' ? (
-                <Flag className="h-4 w-4 fill-rose-500 text-rose-500" />
+                <Flag className="h-3.5 w-3.5 fill-rose-500 text-rose-500" />
               ) : patient.priority === 'starred' ? (
-                <Star className="h-4 w-4 fill-amber-400 text-amber-500" />
+                <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
               ) : (
-                <Star className="h-4 w-4 text-slate-400" />
+                <Star className="h-3.5 w-3.5 text-slate-400" />
               )}
             </Button>
 
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => handleCopySummary('brief')}
-              title="Copy tóm tắt giao ban 1 chạm"
-            >
+            <Button variant="outline" size="xs" className="h-8" onClick={() => handleCopySummary('brief')}>
               {copiedMode === 'brief' ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                  Đã copy
-                </>
+                <Check className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
-                <>
-                  <ClipboardCopy className="h-3.5 w-3.5" />
-                  Giao ban
-                </>
+                <ClipboardCopy className="h-3.5 w-3.5" />
               )}
+              Giao ban
             </Button>
 
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
+              className="h-8"
               onClick={() => handleCopySummary('tumor-board')}
-              title="Copy báo cáo hội chẩn tiểu ban đầy đủ"
             >
               {copiedMode === 'tumor-board' ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
-                  Đã copy HC
-                </>
+                <Check className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
-                <>
-                  <ClipboardCopy className="h-3.5 w-3.5" />
-                  Hội chẩn
-                </>
+                <ClipboardCopy className="h-3.5 w-3.5" />
               )}
+              Hội chẩn
             </Button>
 
-            <Button variant="outline" size="sm" onClick={onOpenImport}>
+            <Button variant="outline" size="xs" className="h-8" onClick={onOpenImport}>
               <FileUp className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
-              <span className="hidden sm:inline">Đọc file</span>
+              Đọc file
             </Button>
 
-            <Button variant="outline" size="icon" onClick={onOpenCalculators} title="Tính BSA / CrCl / ANC" className="h-8.5 w-8.5">
-              <Calculator className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+            <Button
+              variant="outline"
+              size="xs"
+              className="h-8"
+              onClick={onOpenCalculators}
+              title="Tính BSA / CrCl / ANC"
+            >
+              <Calculator className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
+              Tính nhanh
             </Button>
 
-            <Button variant="secondary" size="sm" onClick={onEditFull}>
+            <Button variant="secondary" size="xs" className="h-8" onClick={onEditFull}>
               <Edit3 className="h-3.5 w-3.5" />
-              Sửa
+              Sửa HS
             </Button>
           </div>
         </div>
 
-        {/* Allergy Red Banner */}
         {patient.diagnosis.allergies && (
-          <div className="mt-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-medium text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200">
-            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+          <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
             <span>
-              <strong>Tiền sử dị ứng:</strong> {patient.diagnosis.allergies}
+              <strong>Dị ứng:</strong> {patient.diagnosis.allergies}
             </span>
           </div>
         )}
+
+        {/* Quick Section Jump Strip (saves scrolling time) */}
+        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-2.5 dark:border-slate-800">
+          {[
+            { id: 'sec-note', label: 'Ghi chú nhanh' },
+            { id: 'sec-issues', label: `Vấn đề (${openIssues.length})` },
+            { id: 'sec-today', label: `Việc hôm nay (${todayTasks.filter((t) => !t.done).length})` },
+            { id: 'sec-plan', label: `Kế hoạch (${upcomingPlans.filter((t) => !t.done).length})` },
+            { id: 'sec-treatment', label: `Điều trị (${patient.treatments.length})` },
+            { id: 'sec-labs', label: 'Cận lâm sàng & CĐHA' },
+          ].map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => scrollToSection(item.id)}
+              className="shrink-0 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-sky-50 hover:text-sky-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 cursor-pointer"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
       </div>
 
-      {/* Bedside Spotlight: Pinned Round Note + Active Issues (Always visible for 5-sec scan) */}
-      <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
-        {/* Pinned Round Note */}
-        <section className="clinical-card rounded-2xl border-l-4 border-l-sky-500 p-3.5 sm:p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-sky-700 dark:text-sky-400">
-              <Pin className="h-3.5 w-3.5" />
-              Ghi chú đi buồng (Ghim)
+      {/* 2-Column Clinical Split Layout (Zero hidden tabs!) */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
+        {/* LEFT COLUMN (4/12): Stable Oncology Profile + Latest Labs Snapshot */}
+        <aside className="space-y-4 xl:col-span-4 xl:sticky xl:top-18">
+          {/* Card 1: Diagnosis & Molecular Summary Sheet */}
+          <section className="clinical-card rounded-xl p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Tóm tắt Chẩn đoán
+              </h3>
+              <button
+                type="button"
+                onClick={onEditFull}
+                className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400 cursor-pointer"
+              >
+                Chỉnh sửa
+              </button>
             </div>
-            {!editingNote && (
-              <Button variant="ghost" size="xs" onClick={() => setEditingNote(true)}>
-                <Edit3 className="h-3 w-3" />
-                Cập nhật nhanh
-              </Button>
-            )}
-          </div>
 
-          {editingNote ? (
-            <div className="mt-2 space-y-2">
-              <Textarea
-                rows={3}
-                autoFocus
-                value={noteDraft}
-                onChange={(e) => setNoteDraft(e.target.value)}
-                placeholder="Nhập ghi chú nhanh khi đi buồng, y lệnh cần nhớ hôm nay..."
-              />
-              <div className="flex justify-end gap-2">
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  onClick={() => {
-                    setNoteDraft(patient.pinnedRoundNote ?? '')
-                    setEditingNote(false)
-                  }}
-                >
-                  Hủy
-                </Button>
-                <Button size="xs" onClick={handleSaveNote}>
-                  Lưu ghi chú
-                </Button>
+            <div className="space-y-2.5 text-xs">
+              <div>
+                <div className="text-[11px] text-slate-400">Chẩn đoán chính</div>
+                <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white leading-snug">
+                  {patient.diagnosis.primarySite || (
+                    <span className="italic font-normal text-slate-400">Chưa có</span>
+                  )}
+                </div>
+                {(patient.diagnosis.pathology || patient.diagnosis.histologicGrade) && (
+                  <div className="mt-0.5 text-slate-600 dark:text-slate-300">
+                    {[patient.diagnosis.pathology, patient.diagnosis.histologicGrade]
+                      .filter(Boolean)
+                      .join(' • ')}
+                  </div>
+                )}
               </div>
-            </div>
-          ) : (
-            <div
-              onClick={() => setEditingNote(true)}
-              className="mt-2 cursor-pointer rounded-xl bg-sky-50/50 px-3 py-2.5 text-sm leading-relaxed text-slate-800 hover:bg-sky-50 dark:bg-sky-950/25 dark:text-slate-100 dark:hover:bg-sky-950/40"
-            >
-              {patient.pinnedRoundNote?.trim() ? (
-                patient.pinnedRoundNote
-              ) : (
-                <span className="italic text-slate-400">
-                  Chạm vào đây để ghim ghi chú nhanh khi đi buồng...
-                </span>
-              )}
-            </div>
-          )}
-        </section>
 
-        {/* Active Issues & CTCAE Toxicity */}
-        <section className="clinical-card rounded-2xl border-l-4 border-l-amber-500 p-3.5 sm:p-4">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
-              <Activity className="h-3.5 w-3.5" />
-              Vấn đề hiện tại & Độc tính (CTCAE)
-            </div>
-            <Button
-              variant="ghost"
-              size="xs"
-              onClick={() => setShowAddIssue((s) => !s)}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Thêm
-            </Button>
-          </div>
-
-          {showAddIssue && (
-            <form
-              onSubmit={handleAddIssue}
-              className="mt-2.5 space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-800/50"
-            >
-              <div className="flex flex-wrap gap-1">
-                {ACTIVE_ISSUE_PRESETS.slice(0, 8).map((preset) => (
-                  <button
-                    key={preset.title}
-                    type="button"
-                    onClick={() => setIssueTitle(preset.title)}
-                    className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
-                  >
-                    {preset.title}
-                  </button>
-                ))}
-              </div>
               <div className="grid grid-cols-3 gap-2">
-                <Input
-                  className="col-span-2 h-9 text-xs"
-                  placeholder="Triệu chứng / Độc tính..."
-                  value={issueTitle}
-                  onChange={(e) => setIssueTitle(e.target.value)}
+                <MiniStat
+                  label={patient.diagnosis.tnmType || 'TNM'}
+                  value={patient.diagnosis.tnm || '—'}
+                  mono
                 />
-                <Select
-                  className="h-9 text-xs"
-                  value={issueGrade}
-                  onChange={(e) => setIssueGrade(e.target.value)}
-                >
-                  <option value="">Độ CTCAE</option>
-                  <option value="1">Độ 1 (G1)</option>
-                  <option value="2">Độ 2 (G2)</option>
-                  <option value="3">Độ 3 (G3)</option>
-                  <option value="4">Độ 4 (G4)</option>
-                  <option value="5">Độ 5 (G5)</option>
-                </Select>
+                <MiniStat
+                  label="Giai đoạn"
+                  value={patient.diagnosis.stage ? `GĐ ${patient.diagnosis.stage}` : '—'}
+                  accent="sky"
+                />
+                <MiniStat
+                  label="ECOG / KPS"
+                  value={
+                    patient.diagnosis.ecog !== undefined
+                      ? `PS ${patient.diagnosis.ecog}`
+                      : patient.diagnosis.kps !== undefined
+                        ? `${patient.diagnosis.kps}%`
+                        : '—'
+                  }
+                />
               </div>
-              <Input
-                className="h-9 text-xs"
-                placeholder="Xử trí / diễn tiến ngắn..."
-                value={issueNote}
-                onChange={(e) => setIssueNote(e.target.value)}
-              />
-              <div className="flex justify-end gap-1.5">
-                <Button variant="ghost" size="xs" onClick={() => setShowAddIssue(false)}>
-                  Hủy
-                </Button>
-                <Button type="submit" size="xs">
-                  Lưu
-                </Button>
-              </div>
-            </form>
-          )}
 
-          <div className="mt-2 space-y-1.5">
-            {openIssues.length === 0 && !showAddIssue ? (
-              <p className="text-xs italic text-slate-400 py-1">
-                Không có triệu chứng / độc tính nổi bật đang hoạt động.
-              </p>
-            ) : (
-              openIssues.map((iss) => (
-                <div
-                  key={iss.id}
-                  className="flex items-start justify-between gap-2 rounded-xl bg-amber-50/60 px-2.5 py-2 text-xs dark:bg-amber-950/25"
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="font-semibold text-slate-800 dark:text-slate-100">
-                        {iss.title}
-                      </span>
-                      {iss.ctcaeGrade && (
-                        <span
-                          className={cn(
-                            'font-mono-num rounded px-1.5 py-0.2 text-[10px] font-bold',
-                            iss.ctcaeGrade >= 3
-                              ? 'bg-rose-600 text-white'
-                              : 'bg-amber-200 text-amber-900 dark:bg-amber-900/70 dark:text-amber-200',
-                          )}
-                        >
-                          CTCAE G{iss.ctcaeGrade}
-                        </span>
-                      )}
-                    </div>
-                    {iss.note && (
-                      <p className="mt-0.5 text-slate-600 dark:text-slate-300">{iss.note}</p>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => handleToggleIssueResolved(iss.id)}
-                      title="Đánh dấu đã ổn định"
-                      className="rounded p-1 text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-950 cursor-pointer"
-                    >
-                      <Check className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteIssue(iss.id)}
-                      title="Xóa"
-                      className="rounded p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
+              <div className="grid grid-cols-2 gap-2">
+                <MiniStat
+                  label="Dòng điều trị"
+                  value={patient.diagnosis.lineOfTherapy || '—'}
+                />
+                <MiniStat
+                  label="BSA / Thể trạng"
+                  value={bsa !== null ? `${bsa} m²` : '—'}
+                  sub={
+                    patient.weightKg || patient.heightCm
+                      ? `${patient.weightKg ?? '?'}kg • ${patient.heightCm ?? '?'}cm`
+                      : undefined
+                  }
+                />
+              </div>
+
+              {patient.diagnosis.comorbidities && (
+                <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/50">
+                  <span className="text-[10px] font-semibold uppercase text-slate-400">
+                    Bệnh nền:{' '}
+                  </span>
+                  <span className="text-slate-700 dark:text-slate-200">
+                    {patient.diagnosis.comorbidities}
+                  </span>
                 </div>
-              ))
-            )}
-            {resolvedIssues.length > 0 && (
-              <div className="pt-1 text-[11px] text-slate-400">
-                Đã ổn định:{' '}
-                {resolvedIssues.map((i) => (
+              )}
+
+              {/* Biomarkers */}
+              <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    Dấu ấn phân tử / HMMD
+                  </span>
                   <button
-                    key={i.id}
                     type="button"
-                    onClick={() => handleToggleIssueResolved(i.id)}
-                    className="mr-2 underline decoration-dotted hover:text-slate-600 cursor-pointer"
+                    onClick={() => setShowAddBiomarker((s) => !s)}
+                    className="inline-flex items-center gap-0.5 rounded-md border border-sky-200 bg-sky-50 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 cursor-pointer"
                   >
-                    {i.title}
+                    <Plus className="h-3 w-3" />
+                    Thêm
                   </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </section>
-      </div>
-
-      {/* 4 Clinical Tabs */}
-      <Tabs.Root defaultValue="overview" className="space-y-3">
-        <Tabs.List className="flex gap-1 overflow-x-auto no-scrollbar rounded-xl border border-slate-200 bg-white p-1 dark:border-slate-800 dark:bg-slate-900">
-          <TabTrigger value="overview" label="Chẩn đoán & SHPT" />
-          <TabTrigger
-            value="timeline"
-            label={`Điều trị (${patient.treatments.length})`}
-          />
-          <TabTrigger
-            value="labs"
-            label={`Cận lâm sàng${latestLabAlerts.length > 0 ? ' • !' : ''}`}
-          />
-          <TabTrigger
-            value="plan"
-            label={`Kế hoạch (${openPlansCount})`}
-          />
-        </Tabs.List>
-
-        {/* TAB 1: DIAGNOSIS & BIOMARKERS */}
-        <Tabs.Content value="overview" className="space-y-3">
-          <div className="clinical-card rounded-2xl p-4 space-y-4">
-            <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-              <div className="space-y-3">
-                <InfoRow label="Chẩn đoán chính" value={patient.diagnosis.primarySite} strong />
-                <InfoRow
-                  label="Giải phẫu bệnh & Độ mô học"
-                  value={[patient.diagnosis.pathology, patient.diagnosis.histologicGrade]
-                    .filter(Boolean)
-                    .join(' • ')}
-                />
-                <div className="grid grid-cols-2 gap-3">
-                  <InfoRow
-                    label={`Phân giai đoạn (${patient.diagnosis.tnmType || 'TNM'})`}
-                    value={patient.diagnosis.tnm}
-                    mono
-                  />
-                  <InfoRow
-                    label="Giai đoạn chung"
-                    value={patient.diagnosis.stage ? `Giai đoạn ${patient.diagnosis.stage}` : undefined}
-                  />
                 </div>
-                <InfoRow label="Dòng điều trị" value={patient.diagnosis.lineOfTherapy} />
-              </div>
 
-              <div className="space-y-3">
-                <div className="grid grid-cols-3 gap-2">
-                  <MetricMini
-                    label="ECOG PS"
-                    value={patient.diagnosis.ecog !== undefined ? `${patient.diagnosis.ecog}` : '—'}
-                  />
-                  <MetricMini
-                    label="KPS"
-                    value={patient.diagnosis.kps !== undefined ? `${patient.diagnosis.kps}%` : '—'}
-                  />
-                  <MetricMini
-                    label="BSA"
-                    value={bsa !== null ? `${bsa} m²` : '—'}
-                    sub={
-                      patient.weightKg || patient.heightCm
-                        ? `${patient.weightKg ?? '?'}kg / ${patient.heightCm ?? '?'}cm`
-                        : undefined
+                {showAddBiomarker && (
+                  <form
+                    onSubmit={handleAddBiomarker}
+                    className="mb-2 space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2 dark:border-slate-700 dark:bg-slate-800/50"
+                  >
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <Input
+                        list="detail-bm-presets"
+                        className="h-8 text-xs"
+                        value={bmName}
+                        onChange={(e) => setBmName(e.target.value)}
+                        placeholder="Tên (EGFR...)"
+                      />
+                      <datalist id="detail-bm-presets">
+                        {BIOMARKER_PRESETS.map((p) => (
+                          <option key={p} value={p} />
+                        ))}
+                      </datalist>
+                      <Select
+                        className="h-8 text-xs"
+                        value={bmHighlight}
+                        onChange={(e) =>
+                          setBmHighlight(e.target.value as BiomarkerItem['highlight'])
+                        }
+                      >
+                        <option value="positive">Dương (+)</option>
+                        <option value="negative">Âm (-)</option>
+                        <option value="neutral">Khác</option>
+                      </Select>
+                    </div>
+                    <div className="flex gap-1.5">
+                      <Input
+                        className="h-8 text-xs flex-1"
+                        value={bmValue}
+                        onChange={(e) => setBmValue(e.target.value)}
+                        placeholder="Kết quả (VD: 3+, TPS 40%)"
+                      />
+                      <Button type="submit" size="xs" className="h-8">
+                        Lưu
+                      </Button>
+                    </div>
+                  </form>
+                )}
+
+                {patient.diagnosis.biomarkers.length === 0 ? (
+                  <p className="italic text-slate-400">Chưa có dữ liệu SHPT.</p>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {patient.diagnosis.biomarkers.map((bm) => (
+                      <span
+                        key={bm.id}
+                        className={cn(
+                          'inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] font-medium',
+                          bm.highlight === 'positive'
+                            ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300'
+                            : bm.highlight === 'negative'
+                              ? 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              : 'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-300',
+                        )}
+                      >
+                        <strong>{bm.name}:</strong> {bm.value}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchPatient({
+                              diagnosis: {
+                                ...patient.diagnosis,
+                                biomarkers: patient.diagnosis.biomarkers.filter(
+                                  (x) => x.id !== bm.id,
+                                ),
+                              },
+                            })
+                          }
+                          className="opacity-50 hover:opacity-100 cursor-pointer"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </section>
+
+          {/* Card 2: Latest Lab Snapshot (2-Second Scan) */}
+          <section className="clinical-card rounded-xl p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                  XN máu gần nhất
+                </h3>
+                {latestLab && (
+                  <span className="font-mono-num text-[11px] text-slate-400">
+                    Ngày {formatShortDate(latestLab.date)}
+                  </span>
+                )}
+              </div>
+              <div className="flex gap-1">
+                <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
+                  <Plus className="h-3 w-3" />
+                  Thêm XN
+                </Button>
+              </div>
+            </div>
+
+            {latestLab ? (
+              <div className="grid grid-cols-3 gap-2">
+                <LabTile
+                  label="WBC"
+                  value={latestLab.wbc}
+                  severity={getLabCellSeverity('wbc', latestLab.wbc)}
+                />
+                <LabTile
+                  label="ANC"
+                  value={latestAnc}
+                  severity={getLabCellSeverity('anc', latestAnc)}
+                />
+                <LabTile
+                  label="Hb"
+                  value={latestLab.hb}
+                  severity={getLabCellSeverity('hb', latestLab.hb)}
+                />
+                <LabTile
+                  label="PLT"
+                  value={latestLab.plt}
+                  severity={getLabCellSeverity('plt', latestLab.plt)}
+                />
+                <LabTile
+                  label="Cr / eGFR"
+                  text={
+                    latestLab.creatinine !== undefined || latestLab.egfr !== undefined
+                      ? `${latestLab.creatinine ?? '-'}/${latestLab.egfr ?? '-'}`
+                      : '—'
+                  }
+                  severity={getLabCellSeverity('creatinine', latestLab.creatinine)}
+                />
+                <LabTile
+                  label="AST / ALT"
+                  text={
+                    latestLab.ast !== undefined || latestLab.alt !== undefined
+                      ? `${latestLab.ast ?? '-'}/${latestLab.alt ?? '-'}`
+                      : '—'
+                  }
+                  severity={
+                    getLabCellSeverity('ast', latestLab.ast) === 'danger' ||
+                    getLabCellSeverity('alt', latestLab.alt) === 'danger'
+                      ? 'danger'
+                      : getLabCellSeverity('ast', latestLab.ast) === 'warning' ||
+                          getLabCellSeverity('alt', latestLab.alt) === 'warning'
+                        ? 'warning'
+                        : 'normal'
+                  }
+                />
+              </div>
+            ) : (
+              <p className="text-xs italic text-slate-400">Chưa có xét nghiệm huyết học/sinh hóa.</p>
+            )}
+          </section>
+        </aside>
+
+        {/* RIGHT COLUMN (8/12): Daily Rounds Workspace — All Sections Directly Accessible */}
+        <div className="space-y-4 xl:col-span-8">
+          {/* 1 & 2: Quick Note + Active Issues side-by-side on medium+ screens */}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {/* Ghi chú nhanh */}
+            <section id="sec-note" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
+              <SectionHeader
+                icon={<Pin className="h-4 w-4 text-sky-600 dark:text-sky-400" />}
+                title="Ghi chú nhanh"
+                onAdd={() => {
+                  setNoteDraft('')
+                  setNoteFormMode('append')
+                }}
+                onReset={handleResetNote}
+                canReset={Boolean(patient.pinnedRoundNote?.trim())}
+                extraAction={
+                  patient.pinnedRoundNote?.trim() ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setNoteDraft(patient.pinnedRoundNote ?? '')
+                        setNoteFormMode('edit')
+                      }}
+                      className="rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      Sửa
+                    </button>
+                  ) : null
+                }
+              />
+
+              {noteFormMode !== 'closed' && (
+                <form onSubmit={handleSaveNote} className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/40 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20">
+                  <Textarea
+                    rows={3}
+                    autoFocus
+                    value={noteDraft}
+                    onChange={(e) => setNoteDraft(e.target.value)}
+                    placeholder={
+                      noteFormMode === 'append'
+                        ? 'Nhập dòng ghi chú bổ sung nhanh...'
+                        : 'Chỉnh sửa toàn bộ ghi chú đi buồng...'
                     }
                   />
+                  <div className="flex justify-end gap-1.5">
+                    <Button variant="ghost" size="xs" onClick={() => setNoteFormMode('closed')}>
+                      Hủy
+                    </Button>
+                    <Button type="submit" size="xs">
+                      {noteFormMode === 'append' ? 'Thêm ghi chú' : 'Lưu thay đổi'}
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {patient.pinnedRoundNote?.trim() ? (
+                <div className="whitespace-pre-line rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-800 dark:bg-slate-800/50 dark:text-slate-100">
+                  {patient.pinnedRoundNote}
                 </div>
-                <InfoRow label="Bệnh nền quan trọng" value={patient.diagnosis.comorbidities} />
-                <InfoRow
-                  label="Tiền sử dị ứng"
-                  value={patient.diagnosis.allergies || 'Chưa ghi nhận'}
-                />
-              </div>
-            </div>
+              ) : (
+                <p className="text-xs italic text-slate-400 py-1">
+                  Chưa có ghi chú. Bấm <strong>+ Thêm</strong> để ghi nhanh khi đi buồng.
+                </p>
+              )}
+            </section>
 
-            {/* Molecular Biomarkers */}
-            <div className="border-t border-slate-100 pt-3.5 dark:border-slate-800">
-              <div className="flex items-center justify-between gap-2 mb-2.5">
-                <span className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Dấu ấn sinh học / Sinh học phân tử (HMMD / NGS)
-                </span>
-                <Button
-                  variant="outline"
-                  size="xs"
-                  onClick={() => setShowAddBiomarker((s) => !s)}
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  Thêm dấu ấn
-                </Button>
-              </div>
+            {/* Vấn đề hiện tại */}
+            <section id="sec-issues" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
+              <SectionHeader
+                icon={<Activity className="h-4 w-4 text-amber-600 dark:text-amber-400" />}
+                title="Vấn đề hiện tại"
+                count={openIssues.length}
+                onAdd={() => setShowAddIssue((s) => !s)}
+                onReset={handleResetIssues}
+                canReset={patient.activeIssues.length > 0}
+              />
 
-              {showAddBiomarker && (
+              {showAddIssue && (
                 <form
-                  onSubmit={handleAddBiomarker}
-                  className="mb-3 grid grid-cols-1 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-4 dark:border-slate-800 dark:bg-slate-800/40"
+                  onSubmit={handleAddIssue}
+                  className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/40 p-2.5 dark:border-amber-900/60 dark:bg-amber-950/20"
                 >
-                  <div>
+                  <div className="flex flex-wrap gap-1">
+                    {ACTIVE_ISSUE_PRESETS.slice(0, 6).map((preset) => (
+                      <button
+                        key={preset.title}
+                        type="button"
+                        onClick={() => setIssueTitle(preset.title)}
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                      >
+                        {preset.title}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
                     <Input
-                      list="biomarker-presets"
-                      className="h-9 text-xs"
-                      value={bmName}
-                      onChange={(e) => setBmName(e.target.value)}
-                      placeholder="Tên (EGFR, HER2...)"
+                      autoFocus
+                      className="col-span-2 h-8 text-xs"
+                      placeholder="Triệu chứng / độc tính..."
+                      value={issueTitle}
+                      onChange={(e) => setIssueTitle(e.target.value)}
                     />
-                    <datalist id="biomarker-presets">
-                      {BIOMARKER_PRESETS.map((p) => (
-                        <option key={p} value={p} />
-                      ))}
-                    </datalist>
+                    <Select
+                      className="h-8 text-xs"
+                      value={issueGrade}
+                      onChange={(e) => setIssueGrade(e.target.value)}
+                    >
+                      <option value="">CTCAE</option>
+                      <option value="1">G1</option>
+                      <option value="2">G2</option>
+                      <option value="3">G3</option>
+                      <option value="4">G4</option>
+                      <option value="5">G5</option>
+                    </Select>
                   </div>
                   <Input
-                    className="h-9 text-xs sm:col-span-2"
-                    value={bmValue}
-                    onChange={(e) => setBmValue(e.target.value)}
-                    placeholder="Kết quả (VD: 3+, Exon 19 del, TPS 50%)"
+                    className="h-8 text-xs"
+                    placeholder="Ghi chú xử trí (tùy chọn)..."
+                    value={issueNote}
+                    onChange={(e) => setIssueNote(e.target.value)}
                   />
-                  <div className="flex gap-1.5">
-                    <Select
-                      className="h-9 text-xs"
-                      value={bmHighlight}
-                      onChange={(e) =>
-                        setBmHighlight(e.target.value as BiomarkerItem['highlight'])
-                      }
+                  <div className="flex justify-end gap-1.5">
+                    <Button variant="ghost" size="xs" onClick={() => setShowAddIssue(false)}>
+                      Hủy
+                    </Button>
+                    <Button type="submit" size="xs">
+                      Lưu
+                    </Button>
+                  </div>
+                </form>
+              )}
+
+              {openIssues.length === 0 ? (
+                <p className="text-xs italic text-slate-400 py-1">
+                  Không có vấn đề / độc tính nổi bật.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {openIssues.map((iss) => (
+                    <div
+                      key={iss.id}
+                      className="flex items-start justify-between gap-2 rounded-lg bg-amber-50/70 px-2.5 py-2 text-xs dark:bg-amber-950/30"
                     >
-                      <option value="positive">Dương (+)</option>
-                      <option value="negative">Âm (-)</option>
-                      <option value="neutral">Khác</option>
-                    </Select>
-                    <Button type="submit" size="sm" className="h-9 shrink-0">
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold text-slate-800 dark:text-slate-100">
+                            {iss.title}
+                          </span>
+                          {iss.ctcaeGrade && (
+                            <span
+                              className={cn(
+                                'font-mono-num rounded px-1.5 py-0.2 text-[10px] font-bold',
+                                iss.ctcaeGrade >= 3
+                                  ? 'bg-rose-600 text-white'
+                                  : 'bg-amber-200 text-amber-900 dark:bg-amber-900 dark:text-amber-200',
+                              )}
+                            >
+                              G{iss.ctcaeGrade}
+                            </span>
+                          )}
+                        </div>
+                        {iss.note && (
+                          <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                            {iss.note}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchPatient({
+                              activeIssues: patient.activeIssues.map((x) =>
+                                x.id === iss.id ? { ...x, resolved: true } : x,
+                              ),
+                            })
+                          }
+                          title="Đánh dấu ổn định"
+                          className="rounded p-1 text-emerald-600 hover:bg-emerald-100 dark:hover:bg-emerald-950 cursor-pointer"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchPatient({
+                              activeIssues: patient.activeIssues.filter((x) => x.id !== iss.id),
+                            })
+                          }
+                          title="Xóa"
+                          className="rounded p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {resolvedIssues.length > 0 && (
+                <div className="text-[11px] text-slate-400">
+                  Đã ổn:{' '}
+                  {resolvedIssues.map((i) => (
+                    <button
+                      key={i.id}
+                      type="button"
+                      onClick={() =>
+                        patchPatient({
+                          activeIssues: patient.activeIssues.map((x) =>
+                            x.id === i.id ? { ...x, resolved: false } : x,
+                          ),
+                        })
+                      }
+                      className="mr-2 underline decoration-dotted hover:text-slate-600 cursor-pointer"
+                    >
+                      {i.title}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* 3 & 4: Today's Tasks + Next Plan side-by-side on medium+ screens */}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            {/* Việc cần làm hôm nay */}
+            <section id="sec-today" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
+              <SectionHeader
+                icon={<CalendarClock className="h-4 w-4 text-rose-500" />}
+                title="Việc cần làm hôm nay"
+                count={todayTasks.filter((t) => !t.done).length}
+                onAdd={() => setShowAddTodayTask((s) => !s)}
+                onReset={handleResetTodayTasks}
+                canReset={todayTasks.length > 0}
+              />
+
+              {showAddTodayTask && (
+                <form
+                  onSubmit={handleAddTodayTask}
+                  className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/40 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
+                >
+                  <div className="flex flex-wrap gap-1">
+                    {PLAN_PRESETS.slice(0, 4).map((p) => (
+                      <button
+                        key={p.title}
+                        type="button"
+                        onClick={() => handleAddTodayTask(undefined, p.title)}
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                      >
+                        + {p.title}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex gap-1.5">
+                    <Input
+                      autoFocus
+                      className="h-8 text-xs flex-1"
+                      placeholder="Thêm đầu việc cần xử lý hôm nay..."
+                      value={todayTaskTitle}
+                      onChange={(e) => setTodayTaskTitle(e.target.value)}
+                    />
+                    <Button type="submit" size="xs" className="h-8">
                       Thêm
                     </Button>
                   </div>
                 </form>
               )}
 
-              {patient.diagnosis.biomarkers.length === 0 ? (
-                <p className="text-xs italic text-slate-400">
-                  Chưa ghi nhận dấu ấn HMMD / Sinh học phân tử.
+              {todayTasks.length === 0 ? (
+                <p className="text-xs italic text-slate-400 py-1">
+                  Không có việc đến hạn hôm nay / quá hạn.
                 </p>
               ) : (
-                <div className="flex flex-wrap gap-2">
-                  {patient.diagnosis.biomarkers.map((bm) => (
-                    <span
-                      key={bm.id}
-                      className={cn(
-                        'inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs font-medium',
-                        bm.highlight === 'positive'
-                          ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300'
-                          : bm.highlight === 'negative'
-                            ? 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800/60 dark:text-slate-300'
-                            : 'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-300',
-                      )}
-                    >
-                      <strong className="font-semibold">{bm.name}:</strong> {bm.value}
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteBiomarker(bm.id)}
-                        className="ml-0.5 opacity-60 hover:opacity-100 cursor-pointer"
-                        aria-label={`Xóa ${bm.name}`}
-                      >
-                        ×
-                      </button>
-                    </span>
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {todayTasks.map((item) => (
+                    <ChecklistRow
+                      key={item.id}
+                      item={item}
+                      onToggle={() => handleTogglePlan(item.id)}
+                      onDelete={() => handleDeletePlan(item.id)}
+                    />
                   ))}
                 </div>
               )}
-            </div>
-          </div>
-        </Tabs.Content>
+            </section>
 
-        {/* TAB 2: TREATMENT TIMELINE */}
-        <Tabs.Content value="timeline" className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Dòng thời gian điều trị đa mô thức
-            </span>
-            <div className="flex flex-wrap gap-1.5">
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setShowAddTreatment('surgery')}
-              >
-                <Scissors className="h-3.5 w-3.5 text-emerald-600" />
-                + Phẫu thuật
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setShowAddTreatment('systemic')}
-              >
-                <Syringe className="h-3.5 w-3.5 text-violet-600" />
-                + Hóa chất / Toàn thân
-              </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                onClick={() => setShowAddTreatment('radiotherapy')}
-              >
-                <Zap className="h-3.5 w-3.5 text-amber-500" />
-                + Xạ trị
-              </Button>
-            </div>
-          </div>
+            {/* Kế hoạch tiếp theo */}
+            <section id="sec-plan" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
+              <SectionHeader
+                icon={<ClipboardList className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />}
+                title="Kế hoạch tiếp theo"
+                count={upcomingPlans.filter((t) => !t.done).length}
+                onAdd={() => setShowAddPlan((s) => !s)}
+                onReset={handleResetUpcomingPlans}
+                canReset={upcomingPlans.length > 0}
+              />
 
-          {showAddTreatment && (
-            <InlineTreatmentForm
-              modality={showAddTreatment}
-              onCancel={() => setShowAddTreatment(null)}
-              onSave={(ev) => {
-                patchPatient({ treatments: [...patient.treatments, ev] })
-                setShowAddTreatment(null)
-              }}
-            />
-          )}
-
-          {patient.treatments.length === 0 ? (
-            <div className="clinical-card rounded-2xl p-6 text-center text-xs text-slate-500">
-              Chưa có mốc điều trị nào. Chọn <strong>+ Phẫu thuật</strong>,{' '}
-              <strong>+ Hóa chất</strong> hoặc <strong>+ Xạ trị</strong> ở trên để thêm.
-            </div>
-          ) : (
-            <div className="relative space-y-3 pl-5 before:absolute before:left-2 before:top-2 before:bottom-2 before:w-0.5 before:bg-slate-200 dark:before:bg-slate-800">
-              {patient.treatments.map((tr) => (
-                <div key={tr.id} className="relative clinical-card rounded-2xl p-4">
-                  <span
-                    className={cn(
-                      'absolute -left-[22px] top-5 h-3 w-3 rounded-full ring-4 ring-slate-50 dark:ring-slate-950',
-                      tr.modality === 'surgery'
-                        ? 'bg-emerald-500'
-                        : tr.modality === 'systemic'
-                          ? 'bg-violet-500'
-                          : 'bg-amber-500',
-                    )}
+              {showAddPlan && (
+                <form
+                  onSubmit={handleAddUpcomingPlan}
+                  className="space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/40 p-2.5 dark:border-emerald-900/60 dark:bg-emerald-950/20"
+                >
+                  <div className="flex flex-wrap gap-1">
+                    {PLAN_PRESETS.slice(2).map((p) => (
+                      <button
+                        key={p.title}
+                        type="button"
+                        onClick={() => handleAddUpcomingPlan(undefined, p.title)}
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                      >
+                        + {p.title}
+                      </button>
+                    ))}
+                  </div>
+                  <Input
+                    autoFocus
+                    className="h-8 text-xs"
+                    placeholder="Kế hoạch, hẹn tái khám, hội chẩn..."
+                    value={planTitle}
+                    onChange={(e) => setPlanTitle(e.target.value)}
                   />
+                  <div className="flex items-center justify-between gap-2">
+                    <Input
+                      type="date"
+                      className="h-8 w-40 font-mono-num text-xs"
+                      value={planDate}
+                      onChange={(e) => setPlanDate(e.target.value)}
+                    />
+                    <div className="flex gap-1.5">
+                      <Button variant="ghost" size="xs" onClick={() => setShowAddPlan(false)}>
+                        Hủy
+                      </Button>
+                      <Button type="submit" size="xs">
+                        Thêm
+                      </Button>
+                    </div>
+                  </div>
+                </form>
+              )}
 
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0 flex-1">
-                      <div className="flex flex-wrap items-center gap-2">
+              {upcomingPlans.length === 0 ? (
+                <p className="text-xs italic text-slate-400 py-1">
+                  Chưa có lịch hẹn / kế hoạch sắp tới.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {upcomingPlans.map((item) => (
+                    <ChecklistRow
+                      key={item.id}
+                      item={item}
+                      onToggle={() => handleTogglePlan(item.id)}
+                      onDelete={() => handleDeletePlan(item.id)}
+                    />
+                  ))}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* 5: Treatment History & Progress Table */}
+          <section id="sec-treatment" className="clinical-card rounded-xl p-4 space-y-3 scroll-mt-20">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <Syringe className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Quá trình điều trị ({patient.treatments.length})
+                </h3>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('surgery')}>
+                  <Scissors className="h-3 w-3 text-emerald-600" />
+                  + Phẫu thuật
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('systemic')}>
+                  <Syringe className="h-3 w-3 text-violet-600" />
+                  + Hóa chất
+                </Button>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setShowAddTreatment('radiotherapy')}
+                >
+                  <Zap className="h-3 w-3 text-amber-500" />
+                  + Xạ trị
+                </Button>
+              </div>
+            </div>
+
+            {showAddTreatment && (
+              <InlineTreatmentForm
+                modality={showAddTreatment}
+                onCancel={() => setShowAddTreatment(null)}
+                onSave={(ev) => {
+                  patchPatient({ treatments: [...patient.treatments, ev] })
+                  setShowAddTreatment(null)
+                }}
+              />
+            )}
+
+            {patient.treatments.length === 0 ? (
+              <p className="text-xs italic text-slate-400">Chưa ghi nhận quá trình điều trị.</p>
+            ) : (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {patient.treatments.map((tr) => (
+                  <div key={tr.id} className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs">
                         <span
                           className={cn(
-                            'rounded-md px-2 py-0.5 text-[11px] font-semibold',
+                            'rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase',
                             tr.modality === 'surgery'
                               ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                               : tr.modality === 'systemic'
@@ -891,18 +1190,25 @@ export function PatientDetailView({
                           {tr.modality === 'surgery'
                             ? 'Phẫu thuật'
                             : tr.modality === 'systemic'
-                              ? 'Hóa chất / Toàn thân'
+                              ? 'Hóa chất'
                               : `Xạ trị${tr.technique ? ` • ${tr.technique}` : ''}`}
                         </span>
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {tr.modality === 'surgery'
+                            ? tr.procedure
+                            : tr.modality === 'systemic'
+                              ? tr.regimen
+                              : tr.targetRegion}
+                        </span>
                         {tr.modality === 'surgery' && tr.margin && (
-                          <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold dark:bg-slate-800">
-                            Diện cắt {tr.margin}
+                          <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold dark:bg-slate-800">
+                            {tr.margin}
                           </span>
                         )}
                         {tr.modality === 'systemic' && tr.response && (
                           <span
                             className={cn(
-                              'rounded px-1.5 py-0.5 text-[11px] font-semibold',
+                              'rounded px-1.5 py-0.5 text-[10px] font-semibold',
                               tr.response === 'CR' || tr.response === 'PR'
                                 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                 : tr.response === 'PD'
@@ -910,173 +1216,137 @@ export function PatientDetailView({
                                   : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
                             )}
                           >
-                            {RESPONSE_LABELS[tr.response]}
+                            {tr.response}
                           </span>
                         )}
                       </div>
 
-                      <h4 className="mt-1.5 text-sm font-semibold text-slate-900 dark:text-white">
-                        {tr.modality === 'surgery'
-                          ? tr.procedure
-                          : tr.modality === 'systemic'
-                            ? tr.regimen
-                            : tr.targetRegion}
-                      </h4>
-
-                      {/* Modality-specific details */}
-                      {tr.modality === 'surgery' && (
-                        <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                          {tr.date && <span>Ngày mổ: {formatShortDate(tr.date)}</span>}
-                          {tr.lymphNodes && <span>Hạch: {tr.lymphNodes}</span>}
-                        </div>
-                      )}
-
-                      {tr.modality === 'systemic' && (
-                        <div className="mt-2 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                        {tr.modality === 'surgery' && (
+                          <>
+                            {tr.date && <span>Ngày: {formatShortDate(tr.date)}</span>}
+                            {tr.lymphNodes && <span>Hạch: {tr.lymphNodes}</span>}
+                          </>
+                        )}
+                        {tr.modality === 'systemic' && (
+                          <>
                             <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
-                              Chu kỳ: {tr.cyclesCompleted ?? 0}
-                              {tr.cyclesPlanned ? ` / ${tr.cyclesPlanned}` : ''}
+                              Chu kỳ {tr.cyclesCompleted ?? 0}
+                              {tr.cyclesPlanned ? `/${tr.cyclesPlanned}` : ''}
                             </span>
-                            <div className="flex items-center gap-1">
-                              <Button
-                                variant="outline"
-                                size="xs"
-                                onClick={() => handleIncrementTreatment(tr.id, -1)}
-                              >
-                                -1
-                              </Button>
-                              <Button
-                                variant="primary"
-                                size="xs"
-                                onClick={() => handleIncrementTreatment(tr.id, 1)}
-                              >
-                                +1 chu kỳ
-                              </Button>
-                            </div>
-                          </div>
-                          {tr.cyclesPlanned && tr.cyclesPlanned > 0 && (
-                            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                              <div
-                                className="h-full rounded-full bg-violet-600 dark:bg-violet-400 transition-all"
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.round(((tr.cyclesCompleted ?? 0) / tr.cyclesPlanned) * 100),
-                                  )}%`,
-                                }}
-                              />
-                            </div>
-                          )}
-                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
                             {tr.lastCycleDate && (
-                              <span>Truyền gần nhất: {formatShortDate(tr.lastCycleDate)}</span>
+                              <span>Gần nhất: {formatShortDate(tr.lastCycleDate)}</span>
                             )}
                             {tr.nextCycleDate && (
-                              <span className="font-medium text-sky-700 dark:text-sky-400">
+                              <span className="text-sky-600 dark:text-sky-400 font-medium">
                                 Hẹn CK tiếp: {formatShortDate(tr.nextCycleDate)}
                               </span>
                             )}
-                          </div>
-                        </div>
-                      )}
-
-                      {tr.modality === 'radiotherapy' && (
-                        <div className="mt-2 space-y-2">
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          </>
+                        )}
+                        {tr.modality === 'radiotherapy' && (
+                          <>
                             <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
                               {tr.totalDoseGy ? `${tr.totalDoseGy} Gy` : ''}
                               {tr.dosePerFractionGy ? ` (${tr.dosePerFractionGy} Gy/fx)` : ''}
                               {tr.fractionsPlanned
-                                ? ` • Đã xạ ${tr.fractionsCompleted ?? 0}/${tr.fractionsPlanned} buổi`
+                                ? ` • ${tr.fractionsCompleted ?? 0}/${tr.fractionsPlanned} buổi`
                                 : ''}
                             </span>
-                            <div className="flex items-center gap-1">
-                              <Button
-                                variant="outline"
-                                size="xs"
-                                onClick={() => handleIncrementTreatment(tr.id, -1)}
-                              >
-                                -1
-                              </Button>
-                              <Button
-                                variant="primary"
-                                size="xs"
-                                onClick={() => handleIncrementTreatment(tr.id, 1)}
-                              >
-                                +1 buổi
-                              </Button>
-                            </div>
-                          </div>
-                          {tr.fractionsPlanned && tr.fractionsPlanned > 0 && (
-                            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
-                              <div
-                                className="h-full rounded-full bg-amber-500 transition-all"
-                                style={{
-                                  width: `${Math.min(
-                                    100,
-                                    Math.round(
-                                      ((tr.fractionsCompleted ?? 0) / tr.fractionsPlanned) * 100,
-                                    ),
-                                  )}%`,
-                                }}
-                              />
-                            </div>
-                          )}
-                          <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 dark:text-slate-400">
-                            {tr.startDate && <span>Bắt đầu: {formatShortDate(tr.startDate)}</span>}
                             {tr.expectedEndDate && (
-                              <span>Dự kiến xong: {formatShortDate(tr.expectedEndDate)}</span>
+                              <span>Xong dự kiến: {formatShortDate(tr.expectedEndDate)}</span>
                             )}
-                          </div>
-                        </div>
-                      )}
-
+                          </>
+                        )}
+                      </div>
                       {tr.notes && (
-                        <p className="mt-1.5 text-xs text-slate-600 dark:text-slate-300">
-                          {tr.notes}
-                        </p>
+                        <p className="text-[11px] text-slate-600 dark:text-slate-300">{tr.notes}</p>
                       )}
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteTreatment(tr.id)}
-                      className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-rose-600 dark:hover:bg-slate-800 cursor-pointer"
-                      aria-label="Xóa mốc điều trị"
-                    >
-                      <Trash2 className="h-4 w-4" />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {tr.modality === 'systemic' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => handleIncrementTreatment(tr.id, -1)}
+                          >
+                            -1
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            onClick={() => handleIncrementTreatment(tr.id, 1)}
+                          >
+                            +1 CK
+                          </Button>
+                        </>
+                      )}
+                      {tr.modality === 'radiotherapy' && (
+                        <>
+                          <Button
+                            variant="outline"
+                            size="xs"
+                            onClick={() => handleIncrementTreatment(tr.id, -1)}
+                          >
+                            -1
+                          </Button>
+                          <Button
+                            variant="primary"
+                            size="xs"
+                            onClick={() => handleIncrementTreatment(tr.id, 1)}
+                          >
+                            +1 buổi
+                          </Button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchPatient({
+                            treatments: patient.treatments.filter((x) => x.id !== tr.id),
+                          })
+                        }
+                        className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        aria-label="Xóa"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </Tabs.Content>
-
-        {/* TAB 3: PARACLINICAL (MARKERS + LABS + IMAGING) */}
-        <Tabs.Content value="labs" className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-              Cận lâm sàng cốt lõi
-            </span>
-            <Button variant="primary" size="xs" onClick={onOpenImport}>
-              <FileUp className="h-3.5 w-3.5" />
-              Đọc tự động từ PDF / Ảnh / Text
-            </Button>
-          </div>
-
-          {/* 3A. Tumor Markers with Sparklines */}
-          <div className="clinical-card rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                <FlaskConical className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                Chất chỉ điểm khối u (Tumor Markers)
+                ))}
               </div>
-              <Button variant="outline" size="xs" onClick={() => setShowAddMarker((s) => !s)}>
-                <Plus className="h-3.5 w-3.5" />
-                Thêm Marker
-              </Button>
+            )}
+          </section>
+
+          {/* 6: Detailed Labs, Tumor Markers & Imaging */}
+          <section id="sec-labs" className="clinical-card rounded-xl p-4 space-y-4 scroll-mt-20">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+              <div className="flex items-center gap-2">
+                <FlaskConical className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Cận lâm sàng & Chẩn đoán hình ảnh
+                </h3>
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                <Button variant="outline" size="xs" onClick={() => setShowAddMarker((s) => !s)}>
+                  <Plus className="h-3 w-3" />
+                  Marker
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
+                  <Plus className="h-3 w-3" />
+                  Xét nghiệm
+                </Button>
+                <Button variant="outline" size="xs" onClick={() => setShowAddImaging((s) => !s)}>
+                  <Plus className="h-3 w-3" />
+                  CĐHA
+                </Button>
+                <Button variant="primary" size="xs" onClick={onOpenImport}>
+                  <FileUp className="h-3 w-3" />
+                  Đọc PDF/Ảnh
+                </Button>
+              </div>
             </div>
 
             {showAddMarker && (
@@ -1088,18 +1358,35 @@ export function PatientDetailView({
                 }}
               />
             )}
+            {showAddLab && (
+              <InlineLabForm
+                onCancel={() => setShowAddLab(false)}
+                onSave={(l) => {
+                  patchPatient({ labs: [l, ...patient.labs] })
+                  setShowAddLab(false)
+                }}
+              />
+            )}
+            {showAddImaging && (
+              <InlineImagingForm
+                onCancel={() => setShowAddImaging(false)}
+                onSave={(img) => {
+                  patchPatient({ imaging: [img, ...patient.imaging] })
+                  setShowAddImaging(false)
+                }}
+              />
+            )}
 
-            {markerGroups.length === 0 ? (
-              <p className="text-xs italic text-slate-400">Chưa có kết quả Tumor Marker.</p>
-            ) : (
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            {/* Tumor Markers */}
+            {markerGroups.length > 0 && (
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {markerGroups.map(([name, entries]) => {
                   const sorted = [...entries].sort((a, b) => a.date.localeCompare(b.date))
                   const latest = sorted[sorted.length - 1]
                   return (
                     <div
                       key={name}
-                      className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+                      className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
                     >
                       <div className="flex items-center justify-between text-xs mb-1">
                         <span className="font-semibold text-slate-800 dark:text-slate-100">
@@ -1113,7 +1400,7 @@ export function PatientDetailView({
                         points={sorted.map((s) => ({ date: s.date, value: s.value }))}
                         unit={latest.unit}
                       />
-                      <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-200/70 pt-2 dark:border-slate-700/70">
+                      <div className="mt-2 flex flex-wrap gap-1 border-t border-slate-200/60 pt-1.5 dark:border-slate-700/60">
                         {sorted.map((item) => (
                           <span
                             key={item.id}
@@ -1141,49 +1428,25 @@ export function PatientDetailView({
                 })}
               </div>
             )}
-          </div>
 
-          {/* 3B. Core Hematology & Biochemistry */}
-          <div className="clinical-card rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Huyết học & Sinh hóa cốt lõi
-              </div>
-              <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
-                <Plus className="h-3.5 w-3.5" />
-                Thêm phiếu XN
-              </Button>
-            </div>
-
-            {showAddLab && (
-              <InlineLabForm
-                onCancel={() => setShowAddLab(false)}
-                onSave={(panel) => {
-                  patchPatient({ labs: [panel, ...patient.labs] })
-                  setShowAddLab(false)
-                }}
-              />
-            )}
-
-            {sortedLabs.length === 0 ? (
-              <p className="text-xs italic text-slate-400">Chưa ghi nhận xét nghiệm máu.</p>
-            ) : (
-              <div className="overflow-x-auto -mx-4 px-4">
-                <table className="w-full min-w-[620px] text-left text-xs">
+            {/* Full Labs History Table */}
+            {sortedLabs.length > 0 && (
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[560px] text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 text-[11px] text-slate-500 dark:border-slate-800">
-                      <th className="py-2 pr-2 font-medium">Ngày</th>
-                      <th className="py-2 px-2 font-medium">WBC</th>
-                      <th className="py-2 px-2 font-medium">ANC</th>
-                      <th className="py-2 px-2 font-medium">Hb</th>
-                      <th className="py-2 px-2 font-medium">PLT</th>
-                      <th className="py-2 px-2 font-medium">Cr / eGFR</th>
-                      <th className="py-2 px-2 font-medium">AST / ALT</th>
-                      <th className="py-2 px-2 font-medium">Bili TP</th>
-                      <th className="py-2 pl-2"></th>
+                    <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-800">
+                      <th className="py-1.5 pr-2 font-semibold">Ngày XN</th>
+                      <th className="py-1.5 px-2 font-semibold">WBC</th>
+                      <th className="py-1.5 px-2 font-semibold">ANC</th>
+                      <th className="py-1.5 px-2 font-semibold">Hb</th>
+                      <th className="py-1.5 px-2 font-semibold">PLT</th>
+                      <th className="py-1.5 px-2 font-semibold">Cr / eGFR</th>
+                      <th className="py-1.5 px-2 font-semibold">AST / ALT</th>
+                      <th className="py-1.5 px-2 font-semibold">Bili TP</th>
+                      <th className="py-1.5 pl-2"></th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80">
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 font-mono-num">
                     {sortedLabs.map((l) => {
                       const anc =
                         l.anc ??
@@ -1191,27 +1454,27 @@ export function PatientDetailView({
                           ? Math.round(((l.wbc * l.neutrophilPct) / 100) * 100) / 100
                           : undefined)
                       return (
-                        <tr key={l.id} className="font-mono-num">
-                          <td className="py-2.5 pr-2 font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap">
+                        <tr key={l.id}>
+                          <td className="py-2 pr-2 font-medium text-slate-700 dark:text-slate-200">
                             {formatShortDate(l.date)}
                           </td>
                           <LabCell value={l.wbc} severity={getLabCellSeverity('wbc', l.wbc)} />
                           <LabCell value={anc} severity={getLabCellSeverity('anc', anc)} />
                           <LabCell value={l.hb} severity={getLabCellSeverity('hb', l.hb)} />
                           <LabCell value={l.plt} severity={getLabCellSeverity('plt', l.plt)} />
-                          <td className="py-2.5 px-2 whitespace-nowrap">
+                          <td className="py-2 px-2">
                             <span className={severityTextClass(getLabCellSeverity('creatinine', l.creatinine))}>
                               {l.creatinine ?? '—'}
                             </span>
                             {l.egfr !== undefined && (
-                              <span className="text-slate-400"> / {l.egfr}</span>
+                              <span className="text-slate-400">/{l.egfr}</span>
                             )}
                           </td>
-                          <td className="py-2.5 px-2 whitespace-nowrap">
+                          <td className="py-2 px-2">
                             <span className={severityTextClass(getLabCellSeverity('ast', l.ast))}>
                               {l.ast ?? '—'}
                             </span>
-                            <span className="text-slate-400"> / </span>
+                            <span className="text-slate-400">/</span>
                             <span className={severityTextClass(getLabCellSeverity('alt', l.alt))}>
                               {l.alt ?? '—'}
                             </span>
@@ -1220,7 +1483,7 @@ export function PatientDetailView({
                             value={l.bilirubinTotal}
                             severity={getLabCellSeverity('bilirubinTotal', l.bilirubinTotal)}
                           />
-                          <td className="py-2.5 pl-2 text-right">
+                          <td className="py-2 pl-2 text-right">
                             <button
                               type="button"
                               onClick={() =>
@@ -1238,43 +1501,22 @@ export function PatientDetailView({
                 </table>
               </div>
             )}
-          </div>
 
-          {/* 3C. Imaging Summaries */}
-          <div className="clinical-card rounded-2xl p-4 space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-sm font-semibold text-slate-900 dark:text-slate-100">
-                <ImageIcon className="h-4 w-4 text-sky-600 dark:text-sky-400" />
-                Chẩn đoán hình ảnh (CT / MRI / PET-CT)
-              </div>
-              <Button variant="outline" size="xs" onClick={() => setShowAddImaging((s) => !s)}>
-                <Plus className="h-3.5 w-3.5" />
-                Thêm CĐHA
-              </Button>
-            </div>
-
-            {showAddImaging && (
-              <InlineImagingForm
-                onCancel={() => setShowAddImaging(false)}
-                onSave={(img) => {
-                  patchPatient({ imaging: [img, ...patient.imaging] })
-                  setShowAddImaging(false)
-                }}
-              />
-            )}
-
-            {sortedImaging.length === 0 ? (
-              <p className="text-xs italic text-slate-400">Chưa có tóm tắt chẩn đoán hình ảnh.</p>
-            ) : (
-              <div className="space-y-2.5">
+            {/* Imaging */}
+            {sortedImaging.length > 0 && (
+              <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                  <ImageIcon className="h-3.5 w-3.5" />
+                  Chẩn đoán hình ảnh
+                </div>
                 {sortedImaging.map((img) => (
                   <div
                     key={img.id}
-                    className="rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+                    className="rounded-lg border border-slate-200/80 bg-slate-50/70 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-800/40"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 text-xs">
-                        <span className="rounded bg-sky-100 px-2 py-0.5 font-semibold text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+                      <div className="flex items-center gap-2">
+                        <span className="rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-800 dark:bg-sky-950 dark:text-sky-300">
                           {img.modality}
                         </span>
                         {img.region && (
@@ -1282,7 +1524,7 @@ export function PatientDetailView({
                             {img.region}
                           </span>
                         )}
-                        <span className="font-mono-num text-slate-400">
+                        <span className="font-mono-num text-[11px] text-slate-400">
                           {formatShortDate(img.date)}
                         </span>
                       </div>
@@ -1298,209 +1540,203 @@ export function PatientDetailView({
                         <Trash2 className="h-3.5 w-3.5" />
                       </button>
                     </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-slate-700 dark:text-slate-200">
+                    <p className="mt-1 leading-relaxed text-slate-700 dark:text-slate-200">
                       {img.summary}
                     </p>
                   </div>
                 ))}
               </div>
             )}
-          </div>
-        </Tabs.Content>
 
-        {/* TAB 4: NEXT PLAN CHECKLIST */}
-        <Tabs.Content value="plan" className="space-y-3">
-          <div className="clinical-card rounded-2xl p-4 space-y-3">
-            <form onSubmit={handleAddPlan} className="space-y-2">
-              <div className="flex flex-wrap gap-1.5">
-                {PLAN_PRESETS.map((preset) => (
-                  <button
-                    key={preset.title}
-                    type="button"
-                    onClick={() => handleAddPlan(undefined, preset.title)}
-                    className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:border-sky-400 hover:text-sky-700 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300 cursor-pointer"
-                  >
-                    + {preset.title}
-                  </button>
-                ))}
-              </div>
-              <div className="flex flex-col gap-2 sm:flex-row">
-                <Input
-                  placeholder="Nhập việc cần làm tiếp theo..."
-                  value={newPlanTitle}
-                  onChange={(e) => setNewPlanTitle(e.target.value)}
-                  className="flex-1"
-                />
-                <div className="flex gap-2">
-                  <Input
-                    type="date"
-                    value={newPlanDate}
-                    onChange={(e) => setNewPlanDate(e.target.value)}
-                    className="w-40 font-mono-num text-xs"
-                  />
-                  <Button type="submit" className="shrink-0">
-                    <Plus className="h-4 w-4" />
-                    Thêm
-                  </Button>
-                </div>
-              </div>
-            </form>
-
-            {patient.planItems.length === 0 ? (
-              <p className="py-4 text-center text-xs italic text-slate-400">
-                Chưa có công việc nào trong kế hoạch.
+            {markerGroups.length === 0 && sortedLabs.length === 0 && sortedImaging.length === 0 && (
+              <p className="text-xs italic text-slate-400">
+                Chưa có kết quả cận lâm sàng. Dùng các nút <strong>+ Marker</strong>,{' '}
+                <strong>+ Xét nghiệm</strong>, <strong>+ CĐHA</strong> hoặc <strong>Đọc PDF/Ảnh</strong> ở góc phải.
               </p>
-            ) : (
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {[...patient.planItems]
-                  .sort((a, b) => {
-                    if (a.done !== b.done) return a.done ? 1 : -1
-                    return (a.dueDate || '9999').localeCompare(b.dueDate || '9999')
-                  })
-                  .map((item) => {
-                    const dueState = compareDueDate(item.dueDate)
-                    return (
-                      <div
-                        key={item.id}
-                        className="flex items-center justify-between gap-3 py-2.5"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => handleTogglePlan(item.id)}
-                          className="flex items-start gap-2.5 text-left min-w-0 flex-1 cursor-pointer"
-                        >
-                          {item.done ? (
-                            <CheckCircle2 className="mt-0.5 h-4.5 w-4.5 shrink-0 text-emerald-500" />
-                          ) : (
-                            <Circle className="mt-0.5 h-4.5 w-4.5 shrink-0 text-slate-300 dark:text-slate-600" />
-                          )}
-                          <span
-                            className={cn(
-                              'text-sm leading-snug',
-                              item.done
-                                ? 'line-through text-slate-400'
-                                : 'text-slate-800 dark:text-slate-100',
-                            )}
-                          >
-                            {item.title}
-                          </span>
-                        </button>
+            )}
+          </section>
 
-                        <div className="flex items-center gap-2 shrink-0">
-                          {item.dueDate && (
-                            <span
-                              className={cn(
-                                'font-mono-num inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium',
-                                item.done
-                                  ? 'bg-slate-100 text-slate-400 dark:bg-slate-800'
-                                  : dueState === 'overdue'
-                                    ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
-                                    : dueState === 'today'
-                                      ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
-                                      : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
-                              )}
-                            >
-                              <Calendar className="h-3 w-3" />
-                              {dueState === 'today' && !item.done
-                                ? 'Hôm nay'
-                                : formatShortDate(item.dueDate)}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => handleDeletePlan(item.id)}
-                            className="rounded p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-                            aria-label="Xóa việc"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    )
-                  })}
+          {/* Footer Delete Bar */}
+          <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white/70 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/40">
+            <span className="text-slate-400">
+              Cập nhật lần cuối: {formatShortDate(patient.updatedAt)}
+            </span>
+            {confirmDelete ? (
+              <div className="flex items-center gap-2">
+                <span className="font-medium text-rose-600 dark:text-rose-400">
+                  Xóa hồ sơ này?
+                </span>
+                <Button variant="ghost" size="xs" onClick={() => setConfirmDelete(false)}>
+                  Hủy
+                </Button>
+                <Button variant="danger" size="xs" onClick={onDelete}>
+                  Xóa vĩnh viễn
+                </Button>
               </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmDelete(true)}
+                className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                Xóa hồ sơ
+              </button>
             )}
           </div>
-        </Tabs.Content>
-      </Tabs.Root>
-
-      {/* Danger Zone: Delete Patient */}
-      <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white/60 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/40">
-        <span className="text-slate-400">
-          Cập nhật lần cuối: {formatShortDate(patient.updatedAt)}
-        </span>
-        {confirmDelete ? (
-          <div className="flex items-center gap-2">
-            <span className="font-medium text-rose-600 dark:text-rose-400">
-              Xác nhận xóa hồ sơ này?
-            </span>
-            <Button variant="ghost" size="xs" onClick={() => setConfirmDelete(false)}>
-              Hủy
-            </Button>
-            <Button variant="danger" size="xs" onClick={onDelete}>
-              Xóa vĩnh viễn
-            </Button>
-          </div>
-        ) : (
-          <button
-            type="button"
-            onClick={() => setConfirmDelete(true)}
-            className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-600 cursor-pointer"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-            Xóa hồ sơ
-          </button>
-        )}
+        </div>
       </div>
     </div>
   )
 }
 
-/* ---------- Helper Subcomponents ---------- */
+/* ---------- Reusable Clean Section & Inline Helpers ---------- */
 
-function TabTrigger({ value, label }: { value: string; label: string }) {
-  return (
-    <Tabs.Trigger
-      value={value}
-      className="flex-1 whitespace-nowrap rounded-lg px-3 py-2 text-xs font-medium text-slate-600 transition-all hover:text-slate-900 data-[state=active]:bg-sky-600 data-[state=active]:text-white dark:text-slate-300 dark:hover:text-white dark:data-[state=active]:bg-sky-500 dark:data-[state=active]:text-slate-950 cursor-pointer"
-    >
-      {label}
-    </Tabs.Trigger>
-  )
-}
-
-function InfoRow({
-  label,
-  value,
-  strong,
-  mono,
+function SectionHeader({
+  icon,
+  title,
+  count,
+  onAdd,
+  onReset,
+  canReset,
+  extraAction,
 }: {
-  label: string
-  value?: string
-  strong?: boolean
-  mono?: boolean
+  icon: React.ReactNode
+  title: string
+  count?: number
+  onAdd: () => void
+  onReset: () => void
+  canReset: boolean
+  extraAction?: React.ReactNode
 }) {
   return (
-    <div>
-      <div className="text-[11px] font-medium text-slate-400">{label}</div>
-      <div
-        className={cn(
-          'mt-0.5 text-sm text-slate-800 dark:text-slate-100',
-          strong && 'font-semibold',
-          mono && 'font-mono-num font-semibold',
+    <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
+      <div className="flex items-center gap-1.5 min-w-0">
+        {icon}
+        <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">{title}</h3>
+        {count !== undefined && (
+          <span className="font-mono-num rounded-full bg-slate-100 px-1.5 py-0.2 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            {count}
+          </span>
         )}
-      >
-        {value?.trim() || <span className="italic text-slate-400 text-xs">Chưa có</span>}
+      </div>
+      <div className="flex items-center gap-1 shrink-0">
+        {extraAction}
+        <button
+          type="button"
+          onClick={onAdd}
+          className="inline-flex items-center gap-0.5 rounded-md border border-sky-200 bg-sky-50 px-2 py-1 text-[11px] font-medium text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300 cursor-pointer"
+        >
+          <Plus className="h-3 w-3" />
+          Thêm
+        </button>
+        <button
+          type="button"
+          onClick={onReset}
+          disabled={!canReset}
+          title="Xóa nhanh mục này để nhập mới"
+          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 disabled:pointer-events-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-rose-900 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 cursor-pointer"
+        >
+          <RotateCcw className="h-3 w-3" />
+          Làm mới
+        </button>
       </div>
     </div>
   )
 }
 
-function MetricMini({ label, value, sub }: { label: string; value: string; sub?: string }) {
+function ChecklistRow({
+  item,
+  onToggle,
+  onDelete,
+}: {
+  item: PlanItem
+  onToggle: () => void
+  onDelete: () => void
+}) {
+  const due = compareDueDate(item.dueDate)
   return (
-    <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-2.5 text-center dark:border-slate-800 dark:bg-slate-800/40">
-      <div className="text-[10px] font-medium text-slate-400 uppercase">{label}</div>
-      <div className="font-mono-num mt-0.5 text-sm font-bold text-slate-900 dark:text-white">
+    <div className="flex items-start justify-between gap-2 py-2 first:pt-0.5 last:pb-0.5">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex items-start gap-2 text-left min-w-0 flex-1 cursor-pointer"
+      >
+        {item.done ? (
+          <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-500" />
+        ) : (
+          <Circle className="mt-0.5 h-4 w-4 shrink-0 text-slate-300 dark:text-slate-600" />
+        )}
+        <span
+          className={cn(
+            'text-xs leading-snug',
+            item.done ? 'line-through text-slate-400' : 'text-slate-800 dark:text-slate-100',
+          )}
+        >
+          {item.title}
+        </span>
+      </button>
+      <div className="flex items-center gap-1.5 shrink-0">
+        {item.dueDate && (
+          <span
+            className={cn(
+              'font-mono-num inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-medium',
+              item.done
+                ? 'bg-slate-100 text-slate-400 dark:bg-slate-800'
+                : due === 'overdue'
+                  ? 'bg-rose-100 text-rose-700 dark:bg-rose-950 dark:text-rose-300'
+                  : due === 'today'
+                    ? 'bg-sky-100 text-sky-700 dark:bg-sky-950 dark:text-sky-300'
+                    : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+            )}
+          >
+            <Calendar className="h-2.5 w-2.5" />
+            {due === 'today' && !item.done ? 'Hôm nay' : formatShortDate(item.dueDate).slice(0, 5)}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={onDelete}
+          className="rounded p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+          aria-label="Xóa"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function MiniStat({
+  label,
+  value,
+  sub,
+  mono,
+  accent,
+}: {
+  label: string
+  value: string
+  sub?: string
+  mono?: boolean
+  accent?: 'sky'
+}) {
+  return (
+    <div
+      className={cn(
+        'rounded-lg border p-2',
+        accent === 'sky'
+          ? 'border-sky-200/80 bg-sky-50/60 dark:border-sky-900/60 dark:bg-sky-950/30'
+          : 'border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40',
+      )}
+    >
+      <div className="text-[10px] font-medium text-slate-400 truncate">{label}</div>
+      <div
+        className={cn(
+          'mt-0.5 text-xs font-bold text-slate-900 dark:text-white truncate',
+          mono && 'font-mono-num',
+          accent === 'sky' && 'text-sky-700 dark:text-sky-300',
+        )}
+      >
         {value}
       </div>
       {sub && <div className="text-[10px] text-slate-400 truncate">{sub}</div>}
@@ -1508,10 +1744,40 @@ function MetricMini({ label, value, sub }: { label: string; value: string; sub?:
   )
 }
 
+function LabTile({
+  label,
+  value,
+  text,
+  severity,
+}: {
+  label: string
+  value?: number
+  text?: string
+  severity: 'normal' | 'warning' | 'danger'
+}) {
+  return (
+    <div
+      className={cn(
+        'rounded-lg border p-2 text-center',
+        severity === 'danger'
+          ? 'border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/30'
+          : severity === 'warning'
+            ? 'border-amber-200 bg-amber-50/70 dark:border-amber-900/60 dark:bg-amber-950/30'
+            : 'border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40',
+      )}
+    >
+      <div className="text-[10px] font-medium text-slate-400">{label}</div>
+      <div className={cn('font-mono-num mt-0.5 text-xs font-bold', severityTextClass(severity))}>
+        {text ?? (value !== undefined ? value : '—')}
+      </div>
+    </div>
+  )
+}
+
 function severityTextClass(severity: 'normal' | 'warning' | 'danger'): string {
   if (severity === 'danger') return 'font-bold text-rose-600 dark:text-rose-400'
   if (severity === 'warning') return 'font-semibold text-amber-600 dark:text-amber-400'
-  return 'text-slate-700 dark:text-slate-200'
+  return 'text-slate-800 dark:text-slate-100'
 }
 
 function LabCell({
@@ -1522,7 +1788,7 @@ function LabCell({
   severity: 'normal' | 'warning' | 'danger'
 }) {
   return (
-    <td className={cn('py-2.5 px-2 whitespace-nowrap', severityTextClass(severity))}>
+    <td className={cn('py-2 px-2 whitespace-nowrap', severityTextClass(severity))}>
       {value !== undefined ? value : '—'}
     </td>
   )
@@ -1605,7 +1871,7 @@ function InlineTreatmentForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="clinical-card rounded-2xl border-sky-200 p-4 space-y-3 dark:border-sky-900/70"
+      className="rounded-xl border border-sky-200 bg-sky-50/30 p-3 space-y-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
     >
       <div className="text-xs font-semibold text-sky-700 dark:text-sky-400">
         {modality === 'surgery'
@@ -1616,87 +1882,73 @@ function InlineTreatmentForm({
       </div>
 
       {modality === 'surgery' && (
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <div className="sm:col-span-2">
-            <FieldLabel>Phương pháp phẫu thuật *</FieldLabel>
+            <FieldLabel>Phương pháp mổ *</FieldLabel>
             <Input
               required
+              className="h-9 text-xs"
               value={procedure}
               onChange={(e) => setProcedure(e.target.value)}
-              placeholder="VD: Cắt thùy phổi phải + vét hạch trung thất"
+              placeholder="VD: Cắt thùy phổi phải + vét hạch"
             />
           </div>
           <div>
             <FieldLabel>Ngày mổ</FieldLabel>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
           </div>
           <div>
             <FieldLabel>Diện cắt</FieldLabel>
-            <Select value={margin} onChange={(e) => setMargin(e.target.value as MarginStatus)}>
-              <option value="R0">R0 (Âm tính)</option>
-              <option value="R1">R1 (Vi thể)</option>
-              <option value="R2">R2 (Đại thể)</option>
-              <option value="Rx">Rx (Chưa rõ)</option>
+            <Select className="h-9 text-xs" value={margin} onChange={(e) => setMargin(e.target.value as MarginStatus)}>
+              <option value="R0">R0</option>
+              <option value="R1">R1</option>
+              <option value="R2">R2</option>
+              <option value="Rx">Rx</option>
             </Select>
           </div>
           <div className="sm:col-span-2">
             <FieldLabel>Tình trạng hạch</FieldLabel>
             <Input
+              className="h-9 text-xs"
               value={lymphNodes}
               onChange={(e) => setLymphNodes(e.target.value)}
-              placeholder="VD: 2/18 hạch dương tính"
+              placeholder="VD: 2/18 hạch (+)"
             />
           </div>
         </div>
       )}
 
       {modality === 'systemic' && (
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div className="col-span-2 sm:col-span-4">
-            <FieldLabel>Phác đồ hóa chất / đích / miễn dịch *</FieldLabel>
+            <FieldLabel>Phác đồ *</FieldLabel>
             <Input
               required
+              className="h-9 text-xs"
               value={regimen}
               onChange={(e) => setRegimen(e.target.value)}
-              placeholder="VD: mFOLFOX6, Paclitaxel + Carboplatin, Pembrolizumab..."
+              placeholder="VD: mFOLFOX6, Paclitaxel + Carboplatin..."
             />
           </div>
           <div>
             <FieldLabel>Đã truyền (CK)</FieldLabel>
-            <Input
-              type="number"
-              min="0"
-              value={cyclesCompleted}
-              onChange={(e) => setCyclesCompleted(e.target.value)}
-            />
+            <Input type="number" min="0" className="h-9 text-xs" value={cyclesCompleted} onChange={(e) => setCyclesCompleted(e.target.value)} />
           </div>
           <div>
             <FieldLabel>Tổng dự kiến</FieldLabel>
-            <Input
-              type="number"
-              min="1"
-              value={cyclesPlanned}
-              onChange={(e) => setCyclesPlanned(e.target.value)}
-            />
+            <Input type="number" min="1" className="h-9 text-xs" value={cyclesPlanned} onChange={(e) => setCyclesPlanned(e.target.value)} />
           </div>
           <div>
-            <FieldLabel>Truyền gần nhất</FieldLabel>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            <FieldLabel>Gần nhất</FieldLabel>
+            <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
           </div>
           <div>
-            <FieldLabel>Hẹn CK kế tiếp</FieldLabel>
-            <Input
-              type="date"
-              value={nextCycleDate}
-              onChange={(e) => setNextCycleDate(e.target.value)}
-            />
+            <FieldLabel>Hẹn CK tiếp</FieldLabel>
+            <Input type="date" className="h-9 text-xs" value={nextCycleDate} onChange={(e) => setNextCycleDate(e.target.value)} />
           </div>
           <div className="col-span-2">
-            <FieldLabel>Đánh giá đáp ứng (RECIST)</FieldLabel>
-            <Select
-              value={response}
-              onChange={(e) => setResponse(e.target.value as ResponseEvaluation)}
-            >
+            <FieldLabel>Đánh giá đáp ứng</FieldLabel>
+            <Select className="h-9 text-xs" value={response} onChange={(e) => setResponse(e.target.value as ResponseEvaluation)}>
               {Object.entries(RESPONSE_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>
                   {v}
@@ -1708,10 +1960,10 @@ function InlineTreatmentForm({
       )}
 
       {modality === 'radiotherapy' && (
-        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+        <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           <div>
             <FieldLabel>Kỹ thuật</FieldLabel>
-            <Select value={technique} onChange={(e) => setTechnique(e.target.value)}>
+            <Select className="h-9 text-xs" value={technique} onChange={(e) => setTechnique(e.target.value)}>
               {RT_TECHNIQUE_PRESETS.map((t) => (
                 <option key={t} value={t}>
                   {t}
@@ -1723,77 +1975,51 @@ function InlineTreatmentForm({
             <FieldLabel>Vùng chiếu *</FieldLabel>
             <Input
               required
+              className="h-9 text-xs"
               value={targetRegion}
               onChange={(e) => setTargetRegion(e.target.value)}
-              placeholder="VD: U trực tràng + hạch chậu, Thành ngực phải..."
+              placeholder="VD: U trực tràng + hạch chậu..."
             />
           </div>
           <div>
             <FieldLabel>Tổng liều (Gy)</FieldLabel>
-            <Input
-              type="number"
-              step="0.1"
-              value={totalDoseGy}
-              onChange={(e) => setTotalDoseGy(e.target.value)}
-            />
+            <Input type="number" step="0.1" className="h-9 text-xs" value={totalDoseGy} onChange={(e) => setTotalDoseGy(e.target.value)} />
           </div>
           <div>
-            <FieldLabel>Phân liều (Gy/fx)</FieldLabel>
-            <Input
-              type="number"
-              step="0.1"
-              value={dosePerFractionGy}
-              onChange={(e) => setDosePerFractionGy(e.target.value)}
-            />
+            <FieldLabel>Gy/fx</FieldLabel>
+            <Input type="number" step="0.1" className="h-9 text-xs" value={dosePerFractionGy} onChange={(e) => setDosePerFractionGy(e.target.value)} />
           </div>
           <div>
-            <FieldLabel>Đã xạ (buổi)</FieldLabel>
-            <Input
-              type="number"
-              min="0"
-              value={fractionsCompleted}
-              onChange={(e) => setFractionsCompleted(e.target.value)}
-            />
+            <FieldLabel>Đã xạ</FieldLabel>
+            <Input type="number" min="0" className="h-9 text-xs" value={fractionsCompleted} onChange={(e) => setFractionsCompleted(e.target.value)} />
           </div>
           <div>
-            <FieldLabel>Tổng số buổi</FieldLabel>
-            <Input
-              type="number"
-              min="1"
-              value={fractionsPlanned}
-              onChange={(e) => setFractionsPlanned(e.target.value)}
-            />
+            <FieldLabel>Tổng buổi</FieldLabel>
+            <Input type="number" min="1" className="h-9 text-xs" value={fractionsPlanned} onChange={(e) => setFractionsPlanned(e.target.value)} />
           </div>
           <div className="col-span-1 sm:col-span-2">
-            <FieldLabel>Ngày bắt đầu</FieldLabel>
-            <Input type="date" value={date} onChange={(e) => setDate(e.target.value)} />
+            <FieldLabel>Bắt đầu</FieldLabel>
+            <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
           </div>
           <div className="col-span-1 sm:col-span-2">
-            <FieldLabel>Dự kiến kết thúc</FieldLabel>
-            <Input
-              type="date"
-              value={expectedEndDate}
-              onChange={(e) => setExpectedEndDate(e.target.value)}
-            />
+            <FieldLabel>Dự kiến xong</FieldLabel>
+            <Input type="date" className="h-9 text-xs" value={expectedEndDate} onChange={(e) => setExpectedEndDate(e.target.value)} />
           </div>
         </div>
       )}
 
-      <div>
-        <FieldLabel>Ghi chú thêm</FieldLabel>
-        <Input
-          value={notes}
-          onChange={(e) => setNotes(e.target.value)}
-          placeholder="Dung nạp, thuốc dự phòng, lý do giảm liều..."
-        />
-      </div>
-
-      <div className="flex justify-end gap-2">
-        <Button variant="ghost" size="sm" onClick={onCancel}>
+      <Input
+        className="h-9 text-xs"
+        value={notes}
+        onChange={(e) => setNotes(e.target.value)}
+        placeholder="Ghi chú thêm (dung nạp, dự phòng...)"
+      />
+      <div className="flex justify-end gap-1.5">
+        <Button variant="ghost" size="xs" onClick={onCancel}>
           Hủy
         </Button>
-        <Button type="submit" size="sm">
-          Lưu vào Timeline
+        <Button type="submit" size="xs">
+          Lưu
         </Button>
       </div>
     </form>
@@ -1834,17 +2060,17 @@ function InlineMarkerForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="grid grid-cols-2 gap-2 rounded-xl border border-slate-200 bg-slate-50 p-3 sm:grid-cols-5 dark:border-slate-800 dark:bg-slate-800/40"
+      className="grid grid-cols-2 gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 sm:grid-cols-5 dark:border-slate-700 dark:bg-slate-800/40"
     >
       <div>
         <FieldLabel>Marker</FieldLabel>
         <Input
-          list="marker-presets"
-          className="h-9 text-xs"
+          list="detail-marker-presets"
+          className="h-8 text-xs"
           value={name}
           onChange={(e) => handleSelectPreset(e.target.value)}
         />
-        <datalist id="marker-presets">
+        <datalist id="detail-marker-presets">
           {TUMOR_MARKER_PRESETS.map((p) => (
             <option key={p.name} value={p.name} />
           ))}
@@ -1852,29 +2078,17 @@ function InlineMarkerForm({
       </div>
       <div>
         <FieldLabel>Giá trị *</FieldLabel>
-        <Input
-          required
-          type="number"
-          step="any"
-          className="h-9 text-xs"
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
-        />
+        <Input required type="number" step="any" className="h-8 text-xs" value={value} onChange={(e) => setValue(e.target.value)} />
       </div>
       <div>
         <FieldLabel>Đơn vị</FieldLabel>
-        <Input className="h-9 text-xs" value={unit} onChange={(e) => setUnit(e.target.value)} />
+        <Input className="h-8 text-xs" value={unit} onChange={(e) => setUnit(e.target.value)} />
       </div>
       <div>
         <FieldLabel>Ngày XN</FieldLabel>
-        <Input
-          type="date"
-          className="h-9 text-xs"
-          value={date}
-          onChange={(e) => setDate(e.target.value)}
-        />
+        <Input type="date" className="h-8 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
       </div>
-      <div className="col-span-2 flex items-end justify-end gap-1.5 sm:col-span-1">
+      <div className="col-span-2 flex items-end justify-end gap-1 sm:col-span-1">
         <Button variant="ghost" size="xs" onClick={onCancel}>
           Hủy
         </Button>
@@ -1930,48 +2144,48 @@ function InlineLabForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+      className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/40"
     >
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <div>
           <FieldLabel>Ngày XN</FieldLabel>
-          <Input type="date" className="h-9 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
+          <Input type="date" className="h-8 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
         <div>
-          <FieldLabel>WBC (G/L)</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={wbc} onChange={(e) => setWbc(e.target.value)} />
+          <FieldLabel>WBC</FieldLabel>
+          <Input type="number" step="any" className="h-8 text-xs" value={wbc} onChange={(e) => setWbc(e.target.value)} />
         </div>
         <div>
-          <FieldLabel>ANC (G/L)</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={anc} onChange={(e) => setAnc(e.target.value)} />
+          <FieldLabel>ANC</FieldLabel>
+          <Input type="number" step="any" className="h-8 text-xs" value={anc} onChange={(e) => setAnc(e.target.value)} />
         </div>
         <div>
-          <FieldLabel>Hb (g/L)</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={hb} onChange={(e) => setHb(e.target.value)} />
+          <FieldLabel>Hb</FieldLabel>
+          <Input type="number" step="any" className="h-8 text-xs" value={hb} onChange={(e) => setHb(e.target.value)} />
         </div>
         <div>
-          <FieldLabel>PLT (G/L)</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={plt} onChange={(e) => setPlt(e.target.value)} />
+          <FieldLabel>PLT</FieldLabel>
+          <Input type="number" step="any" className="h-8 text-xs" value={plt} onChange={(e) => setPlt(e.target.value)} />
         </div>
         <div>
           <FieldLabel>Creatinine</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={creatinine} onChange={(e) => setCreatinine(e.target.value)} />
+          <Input type="number" step="any" className="h-8 text-xs" value={creatinine} onChange={(e) => setCreatinine(e.target.value)} />
         </div>
         <div>
           <FieldLabel>eGFR</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={egfr} onChange={(e) => setEgfr(e.target.value)} />
+          <Input type="number" step="any" className="h-8 text-xs" value={egfr} onChange={(e) => setEgfr(e.target.value)} />
         </div>
         <div>
-          <FieldLabel>AST (U/L)</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={ast} onChange={(e) => setAst(e.target.value)} />
+          <FieldLabel>AST</FieldLabel>
+          <Input type="number" step="any" className="h-8 text-xs" value={ast} onChange={(e) => setAst(e.target.value)} />
         </div>
         <div>
-          <FieldLabel>ALT (U/L)</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={alt} onChange={(e) => setAlt(e.target.value)} />
+          <FieldLabel>ALT</FieldLabel>
+          <Input type="number" step="any" className="h-8 text-xs" value={alt} onChange={(e) => setAlt(e.target.value)} />
         </div>
         <div>
           <FieldLabel>Bili TP</FieldLabel>
-          <Input type="number" step="any" className="h-9 text-xs" value={bili} onChange={(e) => setBili(e.target.value)} />
+          <Input type="number" step="any" className="h-8 text-xs" value={bili} onChange={(e) => setBili(e.target.value)} />
         </div>
       </div>
       <div className="flex justify-end gap-1.5">
@@ -1979,7 +2193,7 @@ function InlineLabForm({
           Hủy
         </Button>
         <Button type="submit" size="xs">
-          Lưu xét nghiệm
+          Lưu XN
         </Button>
       </div>
     </form>
@@ -2013,13 +2227,13 @@ function InlineImagingForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/40"
+      className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/40"
     >
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <div>
           <FieldLabel>Kỹ thuật</FieldLabel>
           <Select
-            className="h-9 text-xs"
+            className="h-8 text-xs"
             value={modality}
             onChange={(e) => setModality(e.target.value as ImagingEntry['modality'])}
           >
@@ -2034,33 +2248,20 @@ function InlineImagingForm({
         </div>
         <div>
           <FieldLabel>Vùng chụp</FieldLabel>
-          <Input
-            className="h-9 text-xs"
-            value={region}
-            onChange={(e) => setRegion(e.target.value)}
-            placeholder="VD: Ngực - Bụng, Sọ não..."
-          />
+          <Input className="h-8 text-xs" value={region} onChange={(e) => setRegion(e.target.value)} placeholder="VD: Ngực - Bụng" />
         </div>
         <div>
           <FieldLabel>Ngày chụp</FieldLabel>
-          <Input
-            type="date"
-            className="h-9 text-xs"
-            value={date}
-            onChange={(e) => setDate(e.target.value)}
-          />
+          <Input type="date" className="h-8 text-xs" value={date} onChange={(e) => setDate(e.target.value)} />
         </div>
       </div>
-      <div>
-        <FieldLabel>Tóm tắt kết quả chính *</FieldLabel>
-        <Textarea
-          required
-          rows={2}
-          value={summary}
-          onChange={(e) => setSummary(e.target.value)}
-          placeholder="VD: U phổi phải giảm kích thước 48mm -> 32mm (PR), không có di căn mới..."
-        />
-      </div>
+      <Textarea
+        required
+        rows={2}
+        value={summary}
+        onChange={(e) => setSummary(e.target.value)}
+        placeholder="Tóm tắt kết quả CĐHA chính..."
+      />
       <div className="flex justify-end gap-1.5">
         <Button variant="ghost" size="xs" onClick={onCancel}>
           Hủy

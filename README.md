@@ -4,14 +4,8 @@
 
 ## Tính năng chính
 
-- **Chế độ xem nhanh (Quick Card View) & Tìm kiếm tức thì**: Tìm không dấu theo tên, mã BN, chẩn đoán, TNM, phác đồ, phòng/giường; lọc 1 chạm theo 7 trạng thái điều trị, *Ưu tiên/Cờ đỏ*, và *Việc hôm nay*.
-- **Hồ sơ chi tiết quét trong 5–10 giây**:
-  1. Hành chính, Khoa/Phòng/Giường, 7 trạng thái màu, gắn sao / cờ đỏ, cân nặng/chiều cao.
-  2. Chẩn đoán Ung thư: Vị trí nguyên phát, Giải phẫu bệnh, Độ mô học, `cTNM`/`pTNM`/`ypTNM`, Giai đoạn I–IV, Dòng điều trị, Dấu ấn sinh học / HMMD (ER, PR, HER2, Ki-67, PD-L1, EGFR, ALK, KRAS, MSI...), ECOG/KPS, Bệnh nền & Cảnh báo dị ứng.
-  3. **Timeline điều trị trực quan**: Phẫu thuật (diện cắt R0–R2, hạch), Hóa chất/Toàn thân (`+1 chu kỳ` 1 chạm, RECIST CR/PR/SD/PD), Xạ trị (3D-CRT/IMRT/VMAT, Gy/fx, `+1 buổi` 1 chạm).
-  4. **Cận lâm sàng nổi bật**: Biểu đồ mini xu hướng (Sparkline) cho Tumor Markers (CEA, CA 19-9, AFP, PSA, CA-125...), bảng Huyết học & Sinh hóa tự động highlight chỉ số bất thường (ANC, Hb, PLT, Creatinine, AST/ALT, Bilirubin), tóm tắt CĐHA (CT/MRI/PET-CT).
-  5. **Vấn đề hiện tại & Ghi chú đi buồng**: Ghi chú đi buồng ghim cố định sửa trong 1 chạm; theo dõi triệu chứng & độc tính theo độ **CTCAE**.
-  6. **Kế hoạch tiếp theo (Checklist)** có ngày hẹn, tự nhắc quá hạn / đến hạn hôm nay.
+- **Màn hình chính dạng Bảng Database Bệnh nhân**: Xem toàn bộ danh sách theo các cột rõ ràng (Bệnh nhân/Vị trí, Trạng thái, Chẩn đoán/TNM/ECOG, Điều trị, Vấn đề hiện tại, Ghi chú nhanh, Kế hoạch/Việc hôm nay), có nút **Thêm** và **Làm mới** (kèm **Hoàn tác**) trực tiếp trên từng mục và nút **Chi tiết** mở trang riêng của từng ca.
+- **Hồ sơ từng bệnh nhân dạng 2 cột dễ quét mắt (không ẩn sau tab)**: Cột trái ghim tóm tắt Chẩn đoán, TNM, Dấu ấn phân tử và XN máu gần nhất; cột phải gom toàn bộ không gian đi buồng hằng ngày (*Ghi chú nhanh*, *Vấn đề hiện tại + CTCAE*, *Việc cần làm hôm nay*, *Kế hoạch tiếp theo* — đều có nút **Thêm** & **Làm mới**), nối tiếp ngay bên dưới là *Quá trình điều trị* (`+1 CK` / `+1 buổi`) và *Cận lâm sàng chi tiết* (Sparkline Tumor Markers, bảng XN, CĐHA).
 - **Tiện ích thực chiến Ung thư**:
   - **Copy tóm tắt giao ban / hội chẩn tiểu ban 1 chạm**.
   - **Bộ tính nhanh gắn sẵn chỉ số bệnh nhân**: BSA (Mosteller + tổng liều theo mg/m²), CrCl (Cockcroft–Gault hỗ trợ µmol/L & mg/dL) & liều Carboplatin AUC (Calvert), ANC kèm phân độ CTCAE v5.0, quy đổi Morphine tương đương (OME/MEDD).

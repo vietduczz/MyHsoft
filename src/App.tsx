@@ -6,9 +6,10 @@ import {
   FileUp,
   Moon,
   Plus,
+  RotateCcw,
   Stethoscope,
   Sun,
-  Users,
+  Table2,
 } from 'lucide-react'
 import type { Patient } from '@/types/patient'
 import { createDemoPatients } from '@/data/demoPatients'
@@ -21,7 +22,7 @@ import {
 } from '@/lib/storage'
 import type { ExtractedClinicalData } from '@/lib/clinicalExtractor'
 import { getTodayIso } from '@/lib/handoverSummary'
-import { QuickCardView, type FilterKey } from '@/components/QuickCardView'
+import { PatientDatabaseTable, type FilterKey } from '@/components/PatientDatabaseTable'
 import { PatientDetailView } from '@/components/PatientDetailView'
 import { PatientFormModal } from '@/components/PatientFormModal'
 import { SmartImportModal, type ImportSelection } from '@/components/SmartImportModal'
@@ -29,6 +30,12 @@ import { CalculatorsDrawer } from '@/components/CalculatorsDrawer'
 import { SettingsBackupModal } from '@/components/SettingsBackupModal'
 import { Button } from '@/components/ui/primitives'
 import { cn } from '@/lib/utils'
+
+interface ToastState {
+  id: number
+  message: string
+  undo?: () => void
+}
 
 function mergeExtractedIntoPatient(
   base: Patient,
@@ -120,7 +127,9 @@ export default function App() {
   const [importOpen, setImportOpen] = React.useState(false)
   const [calcOpen, setCalcOpen] = React.useState(false)
   const [settingsOpen, setSettingsOpen] = React.useState(false)
-  const [toast, setToast] = React.useState<string | null>(null)
+  const [toast, setToast] = React.useState<ToastState | null>(null)
+
+  const toastTimerRef = React.useRef<number | null>(null)
 
   React.useEffect(() => {
     savePatients(patients)
@@ -130,10 +139,15 @@ export default function App() {
     applyTheme(theme)
   }, [theme])
 
-  const showToast = (msg: string) => {
-    setToast(msg)
-    window.setTimeout(() => setToast((curr) => (curr === msg ? null : curr)), 2600)
-  }
+  const showToast = React.useCallback((message: string, undo?: () => void) => {
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current)
+    const id = Date.now()
+    setToast({ id, message, undo })
+    toastTimerRef.current = window.setTimeout(
+      () => setToast((curr) => (curr?.id === id ? null : curr)),
+      undo ? 6000 : 2600,
+    )
+  }, [])
 
   const activePatient = React.useMemo(
     () => patients.find((p) => p.id === selectedId) ?? null,
@@ -247,83 +261,83 @@ export default function App() {
     <div className="min-h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
       {/* Sticky Minimal Clinical Top Bar */}
       <header className="glass-header sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-3 sm:px-6">
+        <div className="mx-auto flex h-13 max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-5">
           <button
             type="button"
             onClick={() => setSelectedId(null)}
-            className="flex items-center gap-2.5 text-left cursor-pointer group"
+            className="flex items-center gap-2 text-left cursor-pointer group"
           >
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-sky-600 text-white shadow-xs group-hover:bg-sky-700 transition-colors dark:bg-sky-500 dark:text-slate-950">
-              <Stethoscope className="h-5 w-5" />
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-sky-600 text-white shadow-xs group-hover:bg-sky-700 transition-colors dark:bg-sky-500 dark:text-slate-950">
+              <Stethoscope className="h-4.5 w-4.5" />
             </div>
             <div>
               <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white leading-none">
                 MyHsoft
               </div>
-              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-none">
-                Hồ sơ Ung thư • Nội trú
+              <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400 leading-none">
+                Database Bệnh nhân Ung thư
               </div>
             </div>
           </button>
 
-          {/* Desktop Action Buttons */}
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5">
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
+              className="hidden sm:inline-flex h-8.5 px-2.5"
               onClick={() => setImportOpen(true)}
-              className="hidden sm:inline-flex"
             >
-              <FileUp className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+              <FileUp className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
               Đọc PDF / Ảnh
             </Button>
             <Button
               variant="outline"
-              size="sm"
+              size="xs"
+              className="hidden sm:inline-flex h-8.5 px-2.5"
               onClick={() => setCalcOpen(true)}
-              className="hidden sm:inline-flex"
             >
-              <Calculator className="h-4 w-4 text-violet-600 dark:text-violet-400" />
+              <Calculator className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
               BSA / CrCl
             </Button>
             <Button
               variant="ghost"
               size="icon"
+              className="h-8.5 w-8.5"
               onClick={handleToggleTheme}
               aria-label="Chuyển chế độ Sáng / Tối"
             >
               {theme === 'dark' ? (
-                <Sun className="h-4.5 w-4.5 text-amber-400" />
+                <Sun className="h-4 w-4 text-amber-400" />
               ) : (
-                <Moon className="h-4.5 w-4.5 text-slate-600" />
+                <Moon className="h-4 w-4 text-slate-600" />
               )}
             </Button>
             <Button
               variant="ghost"
               size="icon"
+              className="hidden sm:inline-flex h-8.5 w-8.5"
               onClick={() => setSettingsOpen(true)}
               aria-label="Sao lưu và Cài đặt"
-              className="hidden sm:inline-flex"
             >
-              <Database className="h-4.5 w-4.5" />
+              <Database className="h-4 w-4" />
             </Button>
             <Button
-              size="sm"
+              size="xs"
+              className="hidden sm:inline-flex h-8.5 px-3"
               onClick={() => {
                 setEditingPatient(null)
                 setFormOpen(true)
               }}
-              className="hidden sm:inline-flex"
             >
-              <Plus className="h-4 w-4" />
+              <Plus className="h-3.5 w-3.5" />
               Thêm BN
             </Button>
           </div>
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-3 py-4 pb-24 sm:px-6 sm:py-6 sm:pb-10">
+      {/* Full-Width Database & Detail Main Content */}
+      <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-4 pb-24 sm:px-5 sm:py-5 sm:pb-10">
         {activePatient ? (
           <PatientDetailView
             patient={activePatient}
@@ -336,20 +350,23 @@ export default function App() {
             onDelete={() => handleDeletePatient(activePatient.id)}
             onOpenImport={() => setImportOpen(true)}
             onOpenCalculators={() => setCalcOpen(true)}
+            onNotifyUndo={showToast}
           />
         ) : (
-          <QuickCardView
+          <PatientDatabaseTable
             patients={patients}
             filter={filter}
             onFilterChange={setFilter}
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             onSelectPatient={(id) => setSelectedId(id)}
+            onUpdatePatient={handleUpdatePatient}
             onTogglePriority={handleTogglePriority}
             onCreateNew={() => {
               setEditingPatient(null)
               setFormOpen(true)
             }}
+            onNotifyUndo={showToast}
           />
         )}
       </main>
@@ -362,8 +379,8 @@ export default function App() {
         <div className="grid grid-cols-5 items-center px-1 pt-1.5">
           <MobileNavItem
             active={!activePatient && filter !== 'due_today'}
-            icon={<Users className="h-5 w-5" />}
-            label="Danh sách"
+            icon={<Table2 className="h-5 w-5" />}
+            label="Bảng BN"
             onClick={() => {
               setSelectedId(null)
               if (filter === 'due_today') setFilter('all')
@@ -444,13 +461,26 @@ export default function App() {
         onRestoreDemoData={handleRestoreDemoData}
       />
 
-      {/* Lightweight Toast */}
+      {/* Toast with Optional Undo Action */}
       {toast && (
         <div
           role="status"
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-lg dark:bg-slate-100 dark:text-slate-900 sm:bottom-6"
+          className="fixed bottom-20 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-full bg-slate-900 px-4 py-2 text-xs font-medium text-white shadow-xl dark:bg-slate-100 dark:text-slate-900 sm:bottom-6"
         >
-          {toast}
+          <span>{toast.message}</span>
+          {toast.undo && (
+            <button
+              type="button"
+              onClick={() => {
+                toast.undo?.()
+                setToast(null)
+              }}
+              className="inline-flex items-center gap-1 rounded-full bg-sky-500 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-sky-400 dark:bg-sky-600 cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              Hoàn tác
+            </button>
+          )}
         </div>
       )}
     </div>
