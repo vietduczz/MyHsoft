@@ -212,8 +212,8 @@ export const PATIENT_STATUS_LIST: StatusMeta[] = [
     label: 'Hóa xạ đồng thời (CCRT)',
     shortLabel: 'CCRT',
     badgeClass:
-      'bg-rose-50 text-rose-700 border-rose-200 dark:bg-rose-950/60 dark:text-rose-300 dark:border-rose-800/70',
-    dotClass: 'bg-rose-500',
+      'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200 dark:bg-fuchsia-950/60 dark:text-fuchsia-300 dark:border-fuchsia-800/70',
+    dotClass: 'bg-fuchsia-500',
   },
   {
     value: 'outpatient',

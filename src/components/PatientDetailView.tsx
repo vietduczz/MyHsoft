@@ -83,8 +83,8 @@ export function PatientDetailView({
   const [confirmDelete, setConfirmDelete] = React.useState(false)
 
   // Quick inline panels
-  const [noteFormMode, setNoteFormMode] = React.useState<'closed' | 'append' | 'edit'>('closed')
-  const [noteDraft, setNoteDraft] = React.useState('')
+  const [showAppendNote, setShowAppendNote] = React.useState(false)
+  const [appendNoteDraft, setAppendNoteDraft] = React.useState('')
 
   const [showAddIssue, setShowAddIssue] = React.useState(false)
   const [issueTitle, setIssueTitle] = React.useState('')
@@ -103,27 +103,44 @@ export function PatientDetailView({
   const [bmValue, setBmValue] = React.useState('')
   const [bmHighlight, setBmHighlight] = React.useState<BiomarkerItem['highlight']>('positive')
 
-  const [showAddTreatment, setShowAddTreatment] = React.useState<TreatmentModality | null>(null)
+  // Inline create/edit states for Treatments, Labs, Imaging
+  const [treatmentForm, setTreatmentForm] = React.useState<{
+    modality: TreatmentModality
+    editing?: TreatmentEvent
+  } | null>(null)
   const [showAddMarker, setShowAddMarker] = React.useState(false)
-  const [showAddLab, setShowAddLab] = React.useState(false)
-  const [showAddImaging, setShowAddImaging] = React.useState(false)
+  const [labFormOpen, setLabFormOpen] = React.useState(false)
+  const [editingLab, setEditingLab] = React.useState<LabPanel | null>(null)
+  const [imagingFormOpen, setImagingFormOpen] = React.useState(false)
+  const [editingImaging, setEditingImaging] = React.useState<ImagingEntry | null>(null)
 
   React.useEffect(() => {
-    setNoteFormMode('closed')
+    setShowAppendNote(false)
     setShowAddIssue(false)
     setShowAddTodayTask(false)
     setShowAddPlan(false)
+    setTreatmentForm(null)
+    setLabFormOpen(false)
+    setEditingLab(null)
+    setImagingFormOpen(false)
+    setEditingImaging(null)
   }, [patient.id])
+
+  // Always keep latest patient ref so rapid unmount flushes never clobber sibling fields
+  const latestPatientRef = React.useRef(patient)
+  latestPatientRef.current = patient
 
   const patchPatient = React.useCallback(
     (partial: Partial<Patient>) => {
-      onUpdate({
-        ...patient,
+      const next: Patient = {
+        ...latestPatientRef.current,
         ...partial,
         updatedAt: new Date().toISOString(),
-      })
+      }
+      latestPatientRef.current = next
+      onUpdate(next)
     },
-    [onUpdate, patient],
+    [onUpdate],
   )
 
   const age = getPatientAge(patient.birthYear)
@@ -144,36 +161,29 @@ export function PatientDetailView({
   }
 
   const handleCopySummary = (mode: 'brief' | 'tumor-board') => {
-    const text = generateHandoverSummary(patient, mode)
+    const text = generateHandoverSummary(latestPatientRef.current, mode)
     navigator.clipboard?.writeText(text).catch(() => {})
     setCopiedMode(mode)
     setTimeout(() => setCopiedMode(null), 1800)
   }
 
   /* ---- Quick Note Actions ---- */
-  const handleSaveNote = (e: React.FormEvent) => {
+  const handleAppendNote = (e: React.FormEvent) => {
     e.preventDefault()
-    const val = noteDraft.trim()
-    if (noteFormMode === 'append') {
-      if (!val) return
-      const existing = patient.pinnedRoundNote?.trim()
-      patchPatient({
-        pinnedRoundNote: existing ? `${existing}\n• ${val}` : val,
-        pinnedRoundNoteUpdatedAt: new Date().toISOString(),
-      })
-    } else {
-      patchPatient({
-        pinnedRoundNote: val,
-        pinnedRoundNoteUpdatedAt: new Date().toISOString(),
-      })
-    }
-    setNoteDraft('')
-    setNoteFormMode('closed')
+    const val = appendNoteDraft.trim()
+    if (!val) return
+    const existing = latestPatientRef.current.pinnedRoundNote?.trim()
+    patchPatient({
+      pinnedRoundNote: existing ? `${existing}\n• ${val}` : val,
+      pinnedRoundNoteUpdatedAt: new Date().toISOString(),
+    })
+    setAppendNoteDraft('')
+    setShowAppendNote(false)
   }
 
   const handleResetNote = () => {
-    if (!patient.pinnedRoundNote?.trim()) return
-    const snapshot = patient
+    if (!latestPatientRef.current.pinnedRoundNote?.trim()) return
+    const snapshot = latestPatientRef.current
     patchPatient({ pinnedRoundNote: '', pinnedRoundNoteUpdatedAt: new Date().toISOString() })
     onNotifyUndo('Đã làm mới Ghi chú nhanh.', () => onUpdate(snapshot))
   }
@@ -191,7 +201,7 @@ export function PatientDetailView({
       resolved: false,
       updatedAt: new Date().toISOString(),
     }
-    patchPatient({ activeIssues: [item, ...patient.activeIssues] })
+    patchPatient({ activeIssues: [item, ...latestPatientRef.current.activeIssues] })
     setIssueTitle('')
     setIssueGrade('')
     setIssueNote('')
@@ -199,8 +209,9 @@ export function PatientDetailView({
   }
 
   const handleResetIssues = () => {
-    if (patient.activeIssues.length === 0 && !patient.activeIssuesFreeNote?.trim()) return
-    const snapshot = patient
+    const cur = latestPatientRef.current
+    if (cur.activeIssues.length === 0 && !cur.activeIssuesFreeNote?.trim()) return
+    const snapshot = cur
     patchPatient({ activeIssues: [], activeIssuesFreeNote: '' })
     onNotifyUndo('Đã làm mới danh sách Vấn đề hiện tại.', () => onUpdate(snapshot))
   }
@@ -240,15 +251,17 @@ export function PatientDetailView({
       dueDate: getTodayIso(),
       done: false,
     }
-    patchPatient({ planItems: [item, ...patient.planItems] })
+    patchPatient({ planItems: [item, ...latestPatientRef.current.planItems] })
     setTodayTaskTitle('')
     if (!presetTitle) setShowAddTodayTask(false)
   }
 
   const handleResetTodayTasks = () => {
     if (todayTasks.length === 0) return
-    const snapshot = patient
-    patchPatient({ planItems: patient.planItems.filter((p) => !isTodayOrOverdue(p)) })
+    const snapshot = latestPatientRef.current
+    patchPatient({
+      planItems: latestPatientRef.current.planItems.filter((p) => !isTodayOrOverdue(p)),
+    })
     onNotifyUndo('Đã làm mới Việc cần làm hôm nay.', () => onUpdate(snapshot))
   }
 
@@ -262,7 +275,7 @@ export function PatientDetailView({
       dueDate: planDate || undefined,
       done: false,
     }
-    patchPatient({ planItems: [item, ...patient.planItems] })
+    patchPatient({ planItems: [item, ...latestPatientRef.current.planItems] })
     setPlanTitle('')
     setPlanDate('')
     if (!presetTitle) setShowAddPlan(false)
@@ -270,22 +283,26 @@ export function PatientDetailView({
 
   const handleResetUpcomingPlans = () => {
     if (upcomingPlans.length === 0) return
-    const snapshot = patient
-    patchPatient({ planItems: patient.planItems.filter(isTodayOrOverdue) })
+    const snapshot = latestPatientRef.current
+    patchPatient({ planItems: latestPatientRef.current.planItems.filter(isTodayOrOverdue) })
     onNotifyUndo('Đã làm mới Kế hoạch tiếp theo.', () => onUpdate(snapshot))
   }
 
   const handleTogglePlan = (id: string) => {
     patchPatient({
-      planItems: patient.planItems.map((p) => (p.id === id ? { ...p, done: !p.done } : p)),
+      planItems: latestPatientRef.current.planItems.map((p) =>
+        p.id === id ? { ...p, done: !p.done } : p,
+      ),
     })
   }
 
   const handleDeletePlan = (id: string) => {
-    patchPatient({ planItems: patient.planItems.filter((p) => p.id !== id) })
+    patchPatient({
+      planItems: latestPatientRef.current.planItems.filter((p) => p.id !== id),
+    })
   }
 
-  /* ---- Biomarkers & Treatments ---- */
+  /* ---- Biomarkers, Treatments, Labs & Imaging ---- */
   const handleAddBiomarker = (e: React.FormEvent) => {
     e.preventDefault()
     if (!bmName.trim() || !bmValue.trim()) return
@@ -297,17 +314,28 @@ export function PatientDetailView({
     }
     patchPatient({
       diagnosis: {
-        ...patient.diagnosis,
-        biomarkers: [...patient.diagnosis.biomarkers, next],
+        ...latestPatientRef.current.diagnosis,
+        biomarkers: [...latestPatientRef.current.diagnosis.biomarkers, next],
       },
     })
     setBmValue('')
     setShowAddBiomarker(false)
   }
 
+  const handleSaveTreatment = (event: TreatmentEvent) => {
+    const existing = latestPatientRef.current.treatments
+    const exists = existing.some((t) => t.id === event.id)
+    patchPatient({
+      treatments: exists
+        ? existing.map((t) => (t.id === event.id ? event : t))
+        : [...existing, event],
+    })
+    setTreatmentForm(null)
+  }
+
   const handleIncrementTreatment = (id: string, delta: number) => {
     patchPatient({
-      treatments: patient.treatments.map((t) => {
+      treatments: latestPatientRef.current.treatments.map((t) => {
         if (t.id !== id) return t
         if (t.modality === 'systemic') {
           return {
@@ -324,6 +352,38 @@ export function PatientDetailView({
         }
         return t
       }),
+    })
+  }
+
+  const handleSaveLab = (panel: LabPanel) => {
+    const existing = latestPatientRef.current.labs
+    const exists = existing.some((l) => l.id === panel.id)
+    patchPatient({
+      labs: exists
+        ? existing.map((l) => (l.id === panel.id ? panel : l))
+        : [panel, ...existing],
+    })
+    setLabFormOpen(false)
+    setEditingLab(null)
+  }
+
+  const handleSaveImaging = (img: ImagingEntry) => {
+    const existing = latestPatientRef.current.imaging
+    const exists = existing.some((x) => x.id === img.id)
+    patchPatient({
+      imaging: exists
+        ? existing.map((x) => (x.id === img.id ? img : x))
+        : [img, ...existing],
+    })
+    setImagingFormOpen(false)
+    setEditingImaging(null)
+  }
+
+  const openAddLabAndScroll = () => {
+    setEditingLab(null)
+    setLabFormOpen(true)
+    requestAnimationFrame(() => {
+      document.getElementById('sec-labs')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
     })
   }
 
@@ -361,32 +421,32 @@ export function PatientDetailView({
 
   return (
     <div className="space-y-4">
-      {/* Top Patient Header Bar */}
-      <div className="clinical-card rounded-xl p-3.5 sm:p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
+      {/* Compact Patient Header Bar */}
+      <div className="clinical-card rounded-xl p-3 sm:p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Button variant="outline" size="sm" onClick={onBack} className="shrink-0">
-              <ArrowLeft className="h-4 w-4" />
+            <Button variant="outline" size="xs" onClick={onBack} className="h-8 shrink-0">
+              <ArrowLeft className="h-3.5 w-3.5" />
               Bảng BN
             </Button>
             <div className="min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white leading-tight">
                   {patient.fullName}
                 </h2>
                 {patient.patientCode && (
-                  <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                  <span className="font-mono-num rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-700 dark:bg-slate-800 dark:text-slate-300">
                     {patient.patientCode}
                   </span>
                 )}
                 {(age !== null || patient.gender) && (
-                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                  <span className="text-xs text-slate-600 dark:text-slate-400">
                     {[age !== null ? `${age}T` : null, patient.gender].filter(Boolean).join('/')}
                   </span>
                 )}
                 {patient.location && (
-                  <span className="inline-flex items-center gap-1 text-xs text-slate-500 dark:text-slate-400">
-                    <MapPin className="h-3 w-3 text-slate-400" />
+                  <span className="inline-flex items-center gap-1 text-xs text-slate-600 dark:text-slate-400">
+                    <MapPin className="h-3 w-3 text-slate-500 dark:text-slate-400" />
                     {patient.location}
                   </span>
                 )}
@@ -427,37 +487,37 @@ export function PatientDetailView({
               ) : patient.priority === 'starred' ? (
                 <Star className="h-3.5 w-3.5 fill-amber-400 text-amber-500" />
               ) : (
-                <Star className="h-3.5 w-3.5 text-slate-400" />
+                <Star className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
               )}
             </Button>
 
-            <Button
-              variant="outline"
-              size="xs"
-              className="h-8"
-              onClick={() => handleCopySummary('brief')}
-            >
-              {copiedMode === 'brief' ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
-              ) : (
-                <ClipboardCopy className="h-3.5 w-3.5" />
-              )}
-              Giao ban
-            </Button>
-
-            <Button
-              variant="outline"
-              size="xs"
-              className="h-8"
-              onClick={() => handleCopySummary('tumor-board')}
-            >
-              {copiedMode === 'tumor-board' ? (
-                <Check className="h-3.5 w-3.5 text-emerald-500" />
-              ) : (
-                <ClipboardCopy className="h-3.5 w-3.5" />
-              )}
-              Hội chẩn
-            </Button>
+            {/* Grouped Copy Segment: Giao ban | Hội chẩn */}
+            <div className="inline-flex h-8 overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900">
+              <button
+                type="button"
+                onClick={() => handleCopySummary('brief')}
+                title="Copy tóm tắt giao ban nhanh"
+                className="inline-flex items-center gap-1 border-r border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {copiedMode === 'brief' ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <ClipboardCopy className="h-3.5 w-3.5" />
+                )}
+                Giao ban
+              </button>
+              <button
+                type="button"
+                onClick={() => handleCopySummary('tumor-board')}
+                title="Copy báo cáo hội chẩn tiểu ban đầy đủ"
+                className="inline-flex items-center gap-1 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                {copiedMode === 'tumor-board' ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : null}
+                Hội chẩn
+              </button>
+            </div>
 
             <Button variant="outline" size="xs" className="h-8" onClick={onOpenImport}>
               <FileUp className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
@@ -466,13 +526,12 @@ export function PatientDetailView({
 
             <Button
               variant="outline"
-              size="xs"
-              className="h-8"
+              size="icon"
+              className="h-8 w-8"
               onClick={onOpenCalculators}
-              title="Tính BSA / CrCl / ANC"
+              title="Tính BSA / CrCl / ANC / Morphine"
             >
               <Calculator className="h-3.5 w-3.5 text-violet-600 dark:text-violet-400" />
-              Tính nhanh
             </Button>
 
             <Button variant="secondary" size="xs" className="h-8" onClick={onEditFull}>
@@ -483,7 +542,7 @@ export function PatientDetailView({
         </div>
 
         {patient.diagnosis.allergies && (
-          <div className="mt-3 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200">
+          <div className="mt-2.5 flex items-center gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-medium text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/50 dark:text-rose-200">
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
             <span>
               <strong>Dị ứng:</strong> {patient.diagnosis.allergies}
@@ -492,7 +551,7 @@ export function PatientDetailView({
         )}
 
         {/* Quick Section Jump Strip */}
-        <div className="mt-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-2.5 dark:border-slate-800">
+        <div className="mt-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-t border-slate-100 pt-2 dark:border-slate-800">
           {[
             { id: 'sec-note', label: 'Ghi chú nhanh' },
             { id: 'sec-issues', label: `Vấn đề (${openIssues.length})` },
@@ -505,7 +564,7 @@ export function PatientDetailView({
               key={item.id}
               type="button"
               onClick={() => scrollToSection(item.id)}
-              className="shrink-0 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-600 hover:bg-sky-50 hover:text-sky-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 cursor-pointer"
+              className="shrink-0 rounded-md bg-slate-100 px-2.5 py-1 text-[11px] font-medium text-slate-700 hover:bg-sky-50 hover:text-sky-700 dark:bg-slate-800 dark:text-slate-300 dark:hover:bg-sky-950/60 dark:hover:text-sky-300 cursor-pointer"
             >
               {item.label}
             </button>
@@ -515,18 +574,18 @@ export function PatientDetailView({
 
       {/* 2-Column Clinical Split Layout */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12 items-start">
-        {/* LEFT COLUMN (4/12): Stable Oncology Profile + Latest Labs Snapshot */}
-        <aside className="space-y-4 xl:col-span-4 xl:sticky xl:top-18">
+        {/* LEFT COLUMN (4/12): Scroll-safe sticky Oncology Profile + Latest Labs Snapshot */}
+        <aside className="space-y-4 xl:col-span-4 xl:sticky xl:top-16 xl:max-h-[calc(100dvh-5rem)] xl:overflow-y-auto no-scrollbar">
           {/* Card 1: Diagnosis & Molecular Summary Sheet */}
           <section className="clinical-card rounded-xl p-4 space-y-3">
             <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                 Tóm tắt Chẩn đoán
               </h3>
               <button
                 type="button"
                 onClick={onEditFull}
-                className="text-[11px] font-medium text-sky-600 hover:underline dark:text-sky-400 cursor-pointer"
+                className="text-[11px] font-medium text-sky-700 hover:underline dark:text-sky-400 cursor-pointer"
               >
                 Chỉnh sửa
               </button>
@@ -534,10 +593,14 @@ export function PatientDetailView({
 
             <div className="space-y-2.5 text-xs">
               <div>
-                <div className="text-[11px] text-slate-400">Chẩn đoán chính</div>
+                <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  Chẩn đoán chính
+                </div>
                 <div className="mt-0.5 text-sm font-semibold text-slate-900 dark:text-white leading-snug">
                   {patient.diagnosis.primarySite || (
-                    <span className="italic font-normal text-slate-400">Chưa có</span>
+                    <span className="italic font-normal text-slate-500 dark:text-slate-400">
+                      Chưa có
+                    </span>
                   )}
                 </div>
                 {(patient.diagnosis.pathology || patient.diagnosis.histologicGrade) && (
@@ -587,7 +650,7 @@ export function PatientDetailView({
 
               {patient.diagnosis.comorbidities && (
                 <div className="rounded-lg bg-slate-50 px-2.5 py-2 dark:bg-slate-800/50">
-                  <span className="text-[10px] font-semibold uppercase text-slate-400">
+                  <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">
                     Bệnh nền:{' '}
                   </span>
                   <span className="text-slate-700 dark:text-slate-200">
@@ -599,7 +662,7 @@ export function PatientDetailView({
               {/* Biomarkers */}
               <div className="pt-1 border-t border-slate-100 dark:border-slate-800">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                  <span className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
                     Dấu ấn phân tử / HMMD
                   </span>
                   <button
@@ -657,7 +720,7 @@ export function PatientDetailView({
                 )}
 
                 {patient.diagnosis.biomarkers.length === 0 ? (
-                  <p className="italic text-slate-400">Chưa có dữ liệu SHPT.</p>
+                  <p className="italic text-slate-500 dark:text-slate-400">Chưa có dữ liệu SHPT.</p>
                 ) : (
                   <div className="flex flex-wrap gap-1.5">
                     {patient.diagnosis.biomarkers.map((bm) => (
@@ -668,7 +731,7 @@ export function PatientDetailView({
                           bm.highlight === 'positive'
                             ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300'
                             : bm.highlight === 'negative'
-                              ? 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
+                              ? 'border-slate-200 bg-slate-50 text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'
                               : 'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800/60 dark:bg-indigo-950/50 dark:text-indigo-300',
                         )}
                       >
@@ -678,14 +741,14 @@ export function PatientDetailView({
                           onClick={() =>
                             patchPatient({
                               diagnosis: {
-                                ...patient.diagnosis,
-                                biomarkers: patient.diagnosis.biomarkers.filter(
+                                ...latestPatientRef.current.diagnosis,
+                                biomarkers: latestPatientRef.current.diagnosis.biomarkers.filter(
                                   (x) => x.id !== bm.id,
                                 ),
                               },
                             })
                           }
-                          className="opacity-50 hover:opacity-100 cursor-pointer"
+                          className="opacity-60 hover:opacity-100 cursor-pointer"
                         >
                           ×
                         </button>
@@ -697,20 +760,20 @@ export function PatientDetailView({
             </div>
           </section>
 
-          {/* Card 2: Latest Lab Snapshot */}
+          {/* Card 2: Latest Lab Snapshot (+ Thêm XN now opens & scrolls right to #sec-labs!) */}
           <section className="clinical-card rounded-xl p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
                   XN máu gần nhất
                 </h3>
                 {latestLab && (
-                  <span className="font-mono-num text-[11px] text-slate-400">
+                  <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
                     Ngày {formatShortDate(latestLab.date)}
                   </span>
                 )}
               </div>
-              <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
+              <Button variant="outline" size="xs" onClick={openAddLabAndScroll}>
                 <Plus className="h-3 w-3" />
                 Thêm XN
               </Button>
@@ -766,12 +829,14 @@ export function PatientDetailView({
                 />
               </div>
             ) : (
-              <p className="text-xs italic text-slate-400">Chưa có xét nghiệm huyết học/sinh hóa.</p>
+              <p className="text-xs italic text-slate-500 dark:text-slate-400">
+                Chưa có xét nghiệm huyết học/sinh hóa.
+              </p>
             )}
 
             {patient.otherLabsNote?.trim() && (
               <div className="rounded-lg bg-slate-50 px-2.5 py-2 text-[11px] dark:bg-slate-800/50">
-                <span className="font-semibold text-slate-500 dark:text-slate-400">XN khác: </span>
+                <span className="font-semibold text-slate-600 dark:text-slate-300">XN khác: </span>
                 <span className="whitespace-pre-line text-slate-700 dark:text-slate-200">
                   {patient.otherLabsNote}
                 </span>
@@ -782,71 +847,49 @@ export function PatientDetailView({
 
         {/* RIGHT COLUMN (8/12): Daily Rounds Workspace */}
         <div className="space-y-4 xl:col-span-8">
-          {/* 1 & 2: Quick Note + Active Issues */}
+          {/* 1 & 2: Quick Note (direct-typing consistent!) + Active Issues */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             {/* Ghi chú nhanh */}
             <section id="sec-note" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
               <SectionHeader
                 icon={<Pin className="h-4 w-4 text-sky-600 dark:text-sky-400" />}
                 title="Ghi chú nhanh"
-                onAdd={() => {
-                  setNoteDraft('')
-                  setNoteFormMode('append')
-                }}
+                onAdd={() => setShowAppendNote((s) => !s)}
                 onReset={handleResetNote}
                 canReset={Boolean(patient.pinnedRoundNote?.trim())}
-                extraAction={
-                  patient.pinnedRoundNote?.trim() ? (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setNoteDraft(patient.pinnedRoundNote ?? '')
-                        setNoteFormMode('edit')
-                      }}
-                      className="rounded-md px-1.5 py-1 text-[11px] font-medium text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:hover:bg-slate-800 cursor-pointer"
-                    >
-                      Sửa
-                    </button>
-                  ) : null
-                }
               />
 
-              {noteFormMode !== 'closed' && (
+              {showAppendNote && (
                 <form
-                  onSubmit={handleSaveNote}
-                  className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/40 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
+                  onSubmit={handleAppendNote}
+                  className="flex gap-1.5 rounded-lg border border-sky-200 bg-sky-50/40 p-2 dark:border-sky-900/60 dark:bg-sky-950/20"
                 >
-                  <Textarea
-                    rows={3}
+                  <Input
                     autoFocus
-                    value={noteDraft}
-                    onChange={(e) => setNoteDraft(e.target.value)}
-                    placeholder={
-                      noteFormMode === 'append'
-                        ? 'Nhập dòng ghi chú bổ sung nhanh...'
-                        : 'Chỉnh sửa toàn bộ ghi chú đi buồng...'
-                    }
+                    className="h-8 text-xs flex-1"
+                    value={appendNoteDraft}
+                    onChange={(e) => setAppendNoteDraft(e.target.value)}
+                    placeholder="Thêm nhanh 1 gạch đầu dòng..."
                   />
-                  <div className="flex justify-end gap-1.5">
-                    <Button variant="ghost" size="xs" onClick={() => setNoteFormMode('closed')}>
-                      Hủy
-                    </Button>
-                    <Button type="submit" size="xs">
-                      {noteFormMode === 'append' ? 'Thêm ghi chú' : 'Lưu thay đổi'}
-                    </Button>
-                  </div>
+                  <Button type="submit" size="xs" className="h-8">
+                    Thêm
+                  </Button>
                 </form>
               )}
 
-              {patient.pinnedRoundNote?.trim() ? (
-                <div className="whitespace-pre-line rounded-lg bg-slate-50 px-3 py-2.5 text-xs leading-relaxed text-slate-800 dark:bg-slate-800/50 dark:text-slate-100">
-                  {patient.pinnedRoundNote}
-                </div>
-              ) : (
-                <p className="text-xs italic text-slate-400 py-1">
-                  Chưa có ghi chú. Bấm <strong>+ Thêm</strong> để ghi nhanh khi đi buồng.
-                </p>
-              )}
+              <FreeTextNoteBox
+                key={`round-note-${patient.id}`}
+                label="Gõ trực tiếp ghi chú đi buồng"
+                rows={4}
+                value={patient.pinnedRoundNote ?? ''}
+                placeholder="Gõ trực tiếp diễn tiến đi buồng, y lệnh cần nhớ hôm nay..."
+                onCommit={(val) =>
+                  patchPatient({
+                    pinnedRoundNote: val,
+                    pinnedRoundNoteUpdatedAt: new Date().toISOString(),
+                  })
+                }
+              />
             </section>
 
             {/* Vấn đề hiện tại + Ô nhập tự do */}
@@ -873,7 +916,7 @@ export function PatientDetailView({
                         key={preset.title}
                         type="button"
                         onClick={() => setIssueTitle(preset.title)}
-                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-700 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
                       >
                         {preset.title}
                       </button>
@@ -953,7 +996,7 @@ export function PatientDetailView({
                           type="button"
                           onClick={() =>
                             patchPatient({
-                              activeIssues: patient.activeIssues.map((x) =>
+                              activeIssues: latestPatientRef.current.activeIssues.map((x) =>
                                 x.id === iss.id ? { ...x, resolved: true } : x,
                               ),
                             })
@@ -967,11 +1010,13 @@ export function PatientDetailView({
                           type="button"
                           onClick={() =>
                             patchPatient({
-                              activeIssues: patient.activeIssues.filter((x) => x.id !== iss.id),
+                              activeIssues: latestPatientRef.current.activeIssues.filter(
+                                (x) => x.id !== iss.id,
+                              ),
                             })
                           }
                           title="Xóa"
-                          className="rounded p-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                          className="rounded p-1 text-slate-500 hover:text-rose-600 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -982,7 +1027,7 @@ export function PatientDetailView({
               )}
 
               {resolvedIssues.length > 0 && (
-                <div className="text-[11px] text-slate-400">
+                <div className="text-[11px] text-slate-500 dark:text-slate-400">
                   Đã ổn:{' '}
                   {resolvedIssues.map((i) => (
                     <button
@@ -990,12 +1035,12 @@ export function PatientDetailView({
                       type="button"
                       onClick={() =>
                         patchPatient({
-                          activeIssues: patient.activeIssues.map((x) =>
+                          activeIssues: latestPatientRef.current.activeIssues.map((x) =>
                             x.id === i.id ? { ...x, resolved: false } : x,
                           ),
                         })
                       }
-                      className="mr-2 underline decoration-dotted hover:text-slate-600 cursor-pointer"
+                      className="mr-2 underline decoration-dotted hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                     >
                       {i.title}
                     </button>
@@ -1003,7 +1048,6 @@ export function PatientDetailView({
                 </div>
               )}
 
-              {/* Ô nhập tự do cho Vấn đề hiện tại */}
               <FreeTextNoteBox
                 key={`issue-free-${patient.id}`}
                 label="Ghi chú tự do vấn đề hiện tại"
@@ -1016,7 +1060,7 @@ export function PatientDetailView({
 
           {/* 3 & 4: Today's Tasks + Next Plan */}
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            {/* Việc cần làm hôm nay (ô tích ở sau mỗi công việc) */}
+            {/* Việc cần làm hôm nay */}
             <section id="sec-today" className="clinical-card rounded-xl p-4 space-y-2.5 scroll-mt-20">
               <SectionHeader
                 icon={<CalendarClock className="h-4 w-4 text-rose-500" />}
@@ -1038,7 +1082,7 @@ export function PatientDetailView({
                         key={p.title}
                         type="button"
                         onClick={() => handleAddTodayTask(undefined, p.title)}
-                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-700 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
                       >
                         + {p.title}
                       </button>
@@ -1060,7 +1104,7 @@ export function PatientDetailView({
               )}
 
               {todayTasks.length === 0 ? (
-                <p className="text-xs italic text-slate-400 py-1">
+                <p className="text-xs italic text-slate-500 dark:text-slate-400 py-1">
                   Không có việc đến hạn hôm nay / quá hạn.
                 </p>
               ) : (
@@ -1099,7 +1143,7 @@ export function PatientDetailView({
                         key={p.title}
                         type="button"
                         onClick={() => handleAddUpcomingPlan(undefined, p.title)}
-                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-600 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
+                        className="rounded border border-slate-200 bg-white px-1.5 py-0.5 text-[10px] text-slate-700 hover:border-sky-400 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 cursor-pointer"
                       >
                         + {p.title}
                       </button>
@@ -1132,7 +1176,7 @@ export function PatientDetailView({
               )}
 
               {upcomingPlans.length === 0 ? (
-                <p className="text-xs italic text-slate-400 py-1">
+                <p className="text-xs italic text-slate-500 dark:text-slate-400 py-1">
                   Chưa có lịch hẹn / kế hoạch sắp tới.
                 </p>
               ) : (
@@ -1150,7 +1194,7 @@ export function PatientDetailView({
             </section>
           </div>
 
-          {/* 5: Treatment History (Added Nội khoa + Free-Text Box!) */}
+          {/* 5: Treatment History (with Inline Edit for every item + Nội khoa + Free-Text Box) */}
           <section id="sec-treatment" className="clinical-card rounded-xl p-4 space-y-3 scroll-mt-20">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
               <div className="flex items-center gap-2">
@@ -1160,22 +1204,34 @@ export function PatientDetailView({
                 </h3>
               </div>
               <div className="flex flex-wrap gap-1.5">
-                <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('medical')}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setTreatmentForm({ modality: 'medical' })}
+                >
                   <Pill className="h-3 w-3 text-teal-600 dark:text-teal-400" />
                   + Nội khoa
                 </Button>
-                <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('surgery')}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setTreatmentForm({ modality: 'surgery' })}
+                >
                   <Scissors className="h-3 w-3 text-emerald-600" />
                   + Phẫu thuật
                 </Button>
-                <Button variant="outline" size="xs" onClick={() => setShowAddTreatment('systemic')}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => setTreatmentForm({ modality: 'systemic' })}
+                >
                   <Syringe className="h-3 w-3 text-violet-600" />
                   + Hóa chất
                 </Button>
                 <Button
                   variant="outline"
                   size="xs"
-                  onClick={() => setShowAddTreatment('radiotherapy')}
+                  onClick={() => setTreatmentForm({ modality: 'radiotherapy' })}
                 >
                   <Zap className="h-3 w-3 text-amber-500" />
                   + Xạ trị
@@ -1183,14 +1239,13 @@ export function PatientDetailView({
               </div>
             </div>
 
-            {showAddTreatment && (
+            {treatmentForm && (
               <InlineTreatmentForm
-                modality={showAddTreatment}
-                onCancel={() => setShowAddTreatment(null)}
-                onSave={(ev) => {
-                  patchPatient({ treatments: [...patient.treatments, ev] })
-                  setShowAddTreatment(null)
-                }}
+                key={treatmentForm.editing?.id ?? `new-${treatmentForm.modality}`}
+                modality={treatmentForm.modality}
+                initial={treatmentForm.editing}
+                onCancel={() => setTreatmentForm(null)}
+                onSave={handleSaveTreatment}
               />
             )}
 
@@ -1245,7 +1300,7 @@ export function PatientDetailView({
                                 ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
                                 : tr.response === 'PD'
                                   ? 'bg-rose-50 text-rose-700 dark:bg-rose-950/60 dark:text-rose-300'
-                                  : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300',
+                                  : 'bg-slate-100 text-slate-700 dark:bg-slate-800 dark:text-slate-300',
                             )}
                           >
                             {tr.response}
@@ -1253,7 +1308,7 @@ export function PatientDetailView({
                         )}
                       </div>
 
-                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                      <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
                         {tr.modality === 'medical' && (
                           <>
                             {tr.date && <span>Ngày: {formatShortDate(tr.date)}</span>}
@@ -1272,7 +1327,7 @@ export function PatientDetailView({
                         )}
                         {tr.modality === 'systemic' && (
                           <>
-                            <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
+                            <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                               Chu kỳ {tr.cyclesCompleted ?? 0}
                               {tr.cyclesPlanned ? `/${tr.cyclesPlanned}` : ''}
                             </span>
@@ -1280,7 +1335,7 @@ export function PatientDetailView({
                               <span>Gần nhất: {formatShortDate(tr.lastCycleDate)}</span>
                             )}
                             {tr.nextCycleDate && (
-                              <span className="text-sky-600 dark:text-sky-400 font-medium">
+                              <span className="text-sky-700 dark:text-sky-400 font-medium">
                                 Hẹn CK tiếp: {formatShortDate(tr.nextCycleDate)}
                               </span>
                             )}
@@ -1288,7 +1343,7 @@ export function PatientDetailView({
                         )}
                         {tr.modality === 'radiotherapy' && (
                           <>
-                            <span className="font-mono-num font-semibold text-slate-700 dark:text-slate-200">
+                            <span className="font-mono-num font-semibold text-slate-800 dark:text-slate-200">
                               {tr.totalDoseGy ? `${tr.totalDoseGy} Gy` : ''}
                               {tr.dosePerFractionGy ? ` (${tr.dosePerFractionGy} Gy/fx)` : ''}
                               {tr.fractionsPlanned
@@ -1345,12 +1400,23 @@ export function PatientDetailView({
                       )}
                       <button
                         type="button"
+                        onClick={() => setTreatmentForm({ modality: tr.modality, editing: tr })}
+                        className="rounded p-1.5 text-slate-500 hover:bg-slate-100 hover:text-sky-600 dark:text-slate-400 dark:hover:bg-slate-800 cursor-pointer"
+                        title="Sửa mốc điều trị"
+                        aria-label="Sửa mốc điều trị"
+                      >
+                        <Edit3 className="h-3.5 w-3.5" />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() =>
                           patchPatient({
-                            treatments: patient.treatments.filter((x) => x.id !== tr.id),
+                            treatments: latestPatientRef.current.treatments.filter(
+                              (x) => x.id !== tr.id,
+                            ),
                           })
                         }
-                        className="rounded p-1.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+                        className="rounded p-1.5 text-slate-500 hover:text-rose-600 dark:text-slate-400 cursor-pointer"
                         aria-label="Xóa"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -1361,7 +1427,6 @@ export function PatientDetailView({
               </div>
             )}
 
-            {/* Ô nhập tự do cho phần Điều trị (Nội khoa / Hỗ trợ / Điều chỉnh y lệnh) */}
             <FreeTextNoteBox
               key={`treat-free-${patient.id}`}
               label="Điều trị nội khoa / Ghi chú điều trị tự do"
@@ -1371,7 +1436,7 @@ export function PatientDetailView({
             />
           </section>
 
-          {/* 6: Detailed Labs, XN khác, Tumor Markers & Imaging */}
+          {/* 6: Detailed Labs (with Edit!), XN khác, Tumor Markers & Imaging (with Edit!) */}
           <section id="sec-labs" className="clinical-card rounded-xl p-4 space-y-4 scroll-mt-20">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
               <div className="flex items-center gap-2">
@@ -1385,11 +1450,25 @@ export function PatientDetailView({
                   <Plus className="h-3 w-3" />
                   Marker
                 </Button>
-                <Button variant="outline" size="xs" onClick={() => setShowAddLab((s) => !s)}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setEditingLab(null)
+                    setLabFormOpen((s) => !s)
+                  }}
+                >
                   <Plus className="h-3 w-3" />
                   Xét nghiệm
                 </Button>
-                <Button variant="outline" size="xs" onClick={() => setShowAddImaging((s) => !s)}>
+                <Button
+                  variant="outline"
+                  size="xs"
+                  onClick={() => {
+                    setEditingImaging(null)
+                    setImagingFormOpen((s) => !s)
+                  }}
+                >
                   <Plus className="h-3 w-3" />
                   CĐHA
                 </Button>
@@ -1404,27 +1483,31 @@ export function PatientDetailView({
               <InlineMarkerForm
                 onCancel={() => setShowAddMarker(false)}
                 onSave={(m) => {
-                  patchPatient({ tumorMarkers: [...patient.tumorMarkers, m] })
+                  patchPatient({ tumorMarkers: [...latestPatientRef.current.tumorMarkers, m] })
                   setShowAddMarker(false)
                 }}
               />
             )}
-            {showAddLab && (
+            {labFormOpen && (
               <InlineLabForm
-                onCancel={() => setShowAddLab(false)}
-                onSave={(l) => {
-                  patchPatient({ labs: [l, ...patient.labs] })
-                  setShowAddLab(false)
+                key={editingLab?.id ?? 'new-lab'}
+                initial={editingLab ?? undefined}
+                onCancel={() => {
+                  setLabFormOpen(false)
+                  setEditingLab(null)
                 }}
+                onSave={handleSaveLab}
               />
             )}
-            {showAddImaging && (
+            {imagingFormOpen && (
               <InlineImagingForm
-                onCancel={() => setShowAddImaging(false)}
-                onSave={(img) => {
-                  patchPatient({ imaging: [img, ...patient.imaging] })
-                  setShowAddImaging(false)
+                key={editingImaging?.id ?? 'new-img'}
+                initial={editingImaging ?? undefined}
+                onCancel={() => {
+                  setImagingFormOpen(false)
+                  setEditingImaging(null)
                 }}
+                onSave={handleSaveImaging}
               />
             )}
 
@@ -1443,7 +1526,7 @@ export function PatientDetailView({
                         <span className="font-semibold text-slate-800 dark:text-slate-100">
                           {name}
                         </span>
-                        <span className="font-mono-num text-[11px] text-slate-400">
+                        <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
                           {formatShortDate(latest.date)}
                         </span>
                       </div>
@@ -1455,19 +1538,19 @@ export function PatientDetailView({
                         {sorted.map((item) => (
                           <span
                             key={item.id}
-                            className="font-mono-num inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-600 border border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700"
+                            className="font-mono-num inline-flex items-center gap-1 rounded bg-white px-1.5 py-0.5 text-[10px] text-slate-700 border border-slate-200 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700"
                           >
                             {formatShortDate(item.date).slice(0, 5)}: <strong>{item.value}</strong>
                             <button
                               type="button"
                               onClick={() =>
                                 patchPatient({
-                                  tumorMarkers: patient.tumorMarkers.filter(
+                                  tumorMarkers: latestPatientRef.current.tumorMarkers.filter(
                                     (x) => x.id !== item.id,
                                   ),
                                 })
                               }
-                              className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                              className="text-slate-500 hover:text-rose-500 cursor-pointer"
                             >
                               ×
                             </button>
@@ -1480,12 +1563,12 @@ export function PatientDetailView({
               </div>
             )}
 
-            {/* Full Labs History Table */}
+            {/* Full Labs History Table with Edit button */}
             {sortedLabs.length > 0 && (
               <div className="overflow-x-auto">
-                <table className="w-full min-w-[560px] text-left text-xs">
+                <table className="w-full min-w-[580px] text-left text-xs">
                   <thead>
-                    <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-500 dark:border-slate-800">
+                    <tr className="border-b border-slate-200 text-[10px] uppercase text-slate-600 dark:border-slate-800 dark:text-slate-400">
                       <th className="py-1.5 pr-2 font-semibold">Ngày XN</th>
                       <th className="py-1.5 px-2 font-semibold">WBC</th>
                       <th className="py-1.5 px-2 font-semibold">ANC</th>
@@ -1506,7 +1589,7 @@ export function PatientDetailView({
                           : undefined)
                       return (
                         <tr key={l.id}>
-                          <td className="py-2 pr-2 font-medium text-slate-700 dark:text-slate-200">
+                          <td className="py-2 pr-2 font-medium text-slate-800 dark:text-slate-200">
                             {formatShortDate(l.date)}
                           </td>
                           <LabCell value={l.wbc} severity={getLabCellSeverity('wbc', l.wbc)} />
@@ -1522,14 +1605,14 @@ export function PatientDetailView({
                               {l.creatinine ?? '—'}
                             </span>
                             {l.egfr !== undefined && (
-                              <span className="text-slate-400">/{l.egfr}</span>
+                              <span className="text-slate-500 dark:text-slate-400">/{l.egfr}</span>
                             )}
                           </td>
                           <td className="py-2 px-2">
                             <span className={severityTextClass(getLabCellSeverity('ast', l.ast))}>
                               {l.ast ?? '—'}
                             </span>
-                            <span className="text-slate-400">/</span>
+                            <span className="text-slate-500 dark:text-slate-400">/</span>
                             <span className={severityTextClass(getLabCellSeverity('alt', l.alt))}>
                               {l.alt ?? '—'}
                             </span>
@@ -1538,15 +1621,29 @@ export function PatientDetailView({
                             value={l.bilirubinTotal}
                             severity={getLabCellSeverity('bilirubinTotal', l.bilirubinTotal)}
                           />
-                          <td className="py-2 pl-2 text-right">
+                          <td className="py-2 pl-2 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingLab(l)
+                                setLabFormOpen(true)
+                              }}
+                              title="Sửa phiếu xét nghiệm"
+                              className="mr-1.5 text-slate-500 hover:text-sky-600 dark:text-slate-400 cursor-pointer"
+                            >
+                              <Edit3 className="inline h-3.5 w-3.5" />
+                            </button>
                             <button
                               type="button"
                               onClick={() =>
-                                patchPatient({ labs: patient.labs.filter((x) => x.id !== l.id) })
+                                patchPatient({
+                                  labs: latestPatientRef.current.labs.filter((x) => x.id !== l.id),
+                                })
                               }
-                              className="text-slate-400 hover:text-rose-500 cursor-pointer"
+                              title="Xóa phiếu xét nghiệm"
+                              className="text-slate-500 hover:text-rose-500 dark:text-slate-400 cursor-pointer"
                             >
-                              <Trash2 className="h-3.5 w-3.5" />
+                              <Trash2 className="inline h-3.5 w-3.5" />
                             </button>
                           </td>
                         </tr>
@@ -1566,10 +1663,10 @@ export function PatientDetailView({
               onCommit={(val) => patchPatient({ otherLabsNote: val })}
             />
 
-            {/* Imaging */}
+            {/* Imaging with Edit button */}
             {sortedImaging.length > 0 && (
               <div className="space-y-2 border-t border-slate-100 pt-3 dark:border-slate-800">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-500">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600 dark:text-slate-400">
                   <ImageIcon className="h-3.5 w-3.5" />
                   Chẩn đoán hình ảnh
                 </div>
@@ -1584,25 +1681,41 @@ export function PatientDetailView({
                           {img.modality}
                         </span>
                         {img.region && (
-                          <span className="font-medium text-slate-700 dark:text-slate-200">
+                          <span className="font-medium text-slate-800 dark:text-slate-200">
                             {img.region}
                           </span>
                         )}
-                        <span className="font-mono-num text-[11px] text-slate-400">
+                        <span className="font-mono-num text-[11px] text-slate-500 dark:text-slate-400">
                           {formatShortDate(img.date)}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          patchPatient({
-                            imaging: patient.imaging.filter((x) => x.id !== img.id),
-                          })
-                        }
-                        className="text-slate-400 hover:text-rose-500 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingImaging(img)
+                            setImagingFormOpen(true)
+                          }}
+                          title="Sửa kết quả CĐHA"
+                          className="text-slate-500 hover:text-sky-600 dark:text-slate-400 cursor-pointer"
+                        >
+                          <Edit3 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            patchPatient({
+                              imaging: latestPatientRef.current.imaging.filter(
+                                (x) => x.id !== img.id,
+                              ),
+                            })
+                          }
+                          title="Xóa kết quả CĐHA"
+                          className="text-slate-500 hover:text-rose-500 dark:text-slate-400 cursor-pointer"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                     <p className="mt-1 leading-relaxed text-slate-700 dark:text-slate-200">
                       {img.summary}
@@ -1615,7 +1728,7 @@ export function PatientDetailView({
 
           {/* Footer Delete Bar */}
           <div className="flex items-center justify-between rounded-xl border border-slate-200/80 bg-white/70 px-4 py-2.5 text-xs dark:border-slate-800 dark:bg-slate-900/40">
-            <span className="text-slate-400">
+            <span className="text-slate-500 dark:text-slate-400">
               Cập nhật lần cuối: {formatShortDate(patient.updatedAt)}
             </span>
             {confirmDelete ? (
@@ -1634,7 +1747,7 @@ export function PatientDetailView({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(true)}
-                className="inline-flex items-center gap-1 text-slate-400 hover:text-rose-600 cursor-pointer"
+                className="inline-flex items-center gap-1 text-slate-500 hover:text-rose-600 dark:text-slate-400 cursor-pointer"
               >
                 <Trash2 className="h-3.5 w-3.5" />
                 Xóa hồ sơ
@@ -1647,34 +1760,48 @@ export function PatientDetailView({
   )
 }
 
-/* ---------- Reusable Clean Section & Free-Text Input Helpers ---------- */
+/* ---------- Reusable Clean Section & Flush-Safe Free-Text Box ---------- */
 
 function FreeTextNoteBox({
   label,
   value,
   placeholder,
+  rows = 2,
   onCommit,
 }: {
   label: string
   value: string
   placeholder: string
+  rows?: number
   onCommit: (next: string) => void
 }) {
   const [local, setLocal] = React.useState(value)
   const [savedFlash, setSavedFlash] = React.useState(false)
   const timerRef = React.useRef<number | null>(null)
+  const localRef = React.useRef(value)
   const lastCommittedRef = React.useRef(value)
+  const onCommitRef = React.useRef(onCommit)
+  onCommitRef.current = onCommit
 
   React.useEffect(() => {
     if (value !== lastCommittedRef.current) {
       setLocal(value)
+      localRef.current = value
       lastCommittedRef.current = value
     }
   }, [value])
 
+  // Flush any pending unsaved keystrokes cleanly on unmount (prevents data loss on fast navigation)
   React.useEffect(() => {
     return () => {
-      if (timerRef.current) window.clearTimeout(timerRef.current)
+      if (timerRef.current) {
+        window.clearTimeout(timerRef.current)
+        timerRef.current = null
+      }
+      if (localRef.current !== lastCommittedRef.current) {
+        lastCommittedRef.current = localRef.current
+        onCommitRef.current(localRef.current)
+      }
     }
   }, [])
 
@@ -1685,7 +1812,7 @@ function FreeTextNoteBox({
     }
     if (nextVal !== lastCommittedRef.current) {
       lastCommittedRef.current = nextVal
-      onCommit(nextVal)
+      onCommitRef.current(nextVal)
       setSavedFlash(true)
       window.setTimeout(() => setSavedFlash(false), 1200)
     }
@@ -1694,12 +1821,13 @@ function FreeTextNoteBox({
   const handleChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
     const nextVal = e.target.value
     setLocal(nextVal)
+    localRef.current = nextVal
     if (timerRef.current) window.clearTimeout(timerRef.current)
-    timerRef.current = window.setTimeout(() => flush(nextVal), 300)
+    timerRef.current = window.setTimeout(() => flush(nextVal), 180)
   }
 
   return (
-    <div className="space-y-1 pt-1">
+    <div className="space-y-1 pt-0.5">
       <div className="flex items-center justify-between text-[11px]">
         <span className="font-semibold text-slate-600 dark:text-slate-300">{label}</span>
         <span className="text-[10px] text-emerald-600 dark:text-emerald-400">
@@ -1707,12 +1835,12 @@ function FreeTextNoteBox({
         </span>
       </div>
       <textarea
-        rows={2}
+        rows={rows}
         value={local}
         onChange={handleChange}
-        onBlur={() => flush(local)}
+        onBlur={() => flush(localRef.current)}
         placeholder={placeholder}
-        className="w-full rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-400 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:bg-slate-900 resize-y"
+        className="w-full rounded-lg border border-slate-300 bg-slate-50/70 px-2.5 py-2 text-xs leading-relaxed text-slate-900 placeholder:text-slate-500 focus:border-sky-500 focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-500/20 dark:border-slate-700 dark:bg-slate-950/60 dark:text-slate-100 dark:placeholder:text-slate-400 dark:focus:bg-slate-900 resize-y"
       />
     </div>
   )
@@ -1725,7 +1853,6 @@ function SectionHeader({
   onAdd,
   onReset,
   canReset,
-  extraAction,
 }: {
   icon: React.ReactNode
   title: string
@@ -1733,7 +1860,6 @@ function SectionHeader({
   onAdd: () => void
   onReset: () => void
   canReset: boolean
-  extraAction?: React.ReactNode
 }) {
   return (
     <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-2 dark:border-slate-800">
@@ -1741,13 +1867,12 @@ function SectionHeader({
         {icon}
         <h3 className="text-sm font-semibold text-slate-900 dark:text-white truncate">{title}</h3>
         {count !== undefined && (
-          <span className="font-mono-num rounded-full bg-slate-100 px-1.5 py-0.2 text-[10px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+          <span className="font-mono-num rounded-full bg-slate-100 px-1.5 py-0.2 text-[10px] font-semibold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
             {count}
           </span>
         )}
       </div>
       <div className="flex items-center gap-1 shrink-0">
-        {extraAction}
         <button
           type="button"
           onClick={onAdd}
@@ -1761,7 +1886,7 @@ function SectionHeader({
           onClick={onReset}
           disabled={!canReset}
           title="Xóa nhanh mục này để nhập mới"
-          className="inline-flex items-center gap-0.5 rounded-md border border-slate-200 bg-white px-2 py-1 text-[11px] font-medium text-slate-500 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 disabled:pointer-events-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-rose-900 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 cursor-pointer"
+          className="inline-flex items-center gap-0.5 rounded-md border border-slate-300 bg-white px-2 py-1 text-[11px] font-medium text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-600 disabled:opacity-40 disabled:pointer-events-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-400 dark:hover:border-rose-900 dark:hover:bg-rose-950/50 dark:hover:text-rose-300 cursor-pointer"
         >
           <RotateCcw className="h-3 w-3" />
           Làm mới
@@ -1771,7 +1896,6 @@ function SectionHeader({
   )
 }
 
-/** Task row with clear completion checkbox AFTER each task */
 function ChecklistRow({
   item,
   onToggle,
@@ -1813,22 +1937,18 @@ function ChecklistRow({
       </div>
 
       <div className="flex items-center gap-2 shrink-0">
-        <label
+        <input
+          type="checkbox"
+          checked={item.done}
+          onChange={onToggle}
           title="Tích nếu đã hoàn thành"
-          className="inline-flex items-center gap-1 text-[10px] text-slate-400 cursor-pointer"
-        >
-          <input
-            type="checkbox"
-            checked={item.done}
-            onChange={onToggle}
-            aria-label={`Hoàn thành: ${item.title}`}
-            className="h-4.5 w-4.5 rounded border-2 border-slate-400 accent-emerald-600 cursor-pointer"
-          />
-        </label>
+          aria-label={`Hoàn thành: ${item.title}`}
+          className="h-4.5 w-4.5 rounded border-2 border-slate-400 accent-emerald-600 cursor-pointer"
+        />
         <button
           type="button"
           onClick={onDelete}
-          className="rounded p-0.5 text-slate-400 hover:text-rose-600 cursor-pointer"
+          className="rounded p-0.5 text-slate-500 hover:text-rose-600 dark:text-slate-400 cursor-pointer"
           aria-label="Xóa"
         >
           <Trash2 className="h-3.5 w-3.5" />
@@ -1860,7 +1980,9 @@ function MiniStat({
           : 'border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40',
       )}
     >
-      <div className="text-[10px] font-medium text-slate-400 truncate">{label}</div>
+      <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400 truncate">
+        {label}
+      </div>
       <div
         className={cn(
           'mt-0.5 text-xs font-bold text-slate-900 dark:text-white truncate',
@@ -1870,7 +1992,7 @@ function MiniStat({
       >
         {value}
       </div>
-      {sub && <div className="text-[10px] text-slate-400 truncate">{sub}</div>}
+      {sub && <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate">{sub}</div>}
     </div>
   )
 }
@@ -1897,7 +2019,7 @@ function LabTile({
             : 'border-slate-200/80 bg-slate-50/70 dark:border-slate-800 dark:bg-slate-800/40',
       )}
     >
-      <div className="text-[10px] font-medium text-slate-400">{label}</div>
+      <div className="text-[10px] font-medium text-slate-500 dark:text-slate-400">{label}</div>
       <div className={cn('font-mono-num mt-0.5 text-xs font-bold', severityTextClass(severity))}>
         {text ?? (value !== undefined ? value : '—')}
       </div>
@@ -1927,43 +2049,102 @@ function LabCell({
 
 function InlineTreatmentForm({
   modality,
+  initial,
   onCancel,
   onSave,
 }: {
   modality: TreatmentModality
+  initial?: TreatmentEvent
   onCancel: () => void
   onSave: (event: TreatmentEvent) => void
 }) {
-  const [date, setDate] = React.useState(getTodayIso())
-  const [medicalTitle, setMedicalTitle] = React.useState('')
-  const [medicalDetails, setMedicalDetails] = React.useState('')
+  const isEditing = Boolean(initial)
+  const [date, setDate] = React.useState(
+    initial?.modality === 'surgery' || initial?.modality === 'medical'
+      ? initial.date || getTodayIso()
+      : initial?.modality === 'systemic'
+        ? initial.lastCycleDate || getTodayIso()
+        : initial?.modality === 'radiotherapy'
+          ? initial.startDate || getTodayIso()
+          : getTodayIso(),
+  )
 
-  const [procedure, setProcedure] = React.useState('')
-  const [margin, setMargin] = React.useState<MarginStatus>('R0')
-  const [lymphNodes, setLymphNodes] = React.useState('')
+  const [medicalTitle, setMedicalTitle] = React.useState(
+    initial?.modality === 'medical' ? initial.title : '',
+  )
+  const [medicalDetails, setMedicalDetails] = React.useState(
+    initial?.modality === 'medical' ? initial.details ?? '' : '',
+  )
 
-  const [regimen, setRegimen] = React.useState('')
-  const [cyclesCompleted, setCyclesCompleted] = React.useState('1')
-  const [cyclesPlanned, setCyclesPlanned] = React.useState('6')
-  const [nextCycleDate, setNextCycleDate] = React.useState('')
-  const [response, setResponse] = React.useState<ResponseEvaluation>('NE')
+  const [procedure, setProcedure] = React.useState(
+    initial?.modality === 'surgery' ? initial.procedure : '',
+  )
+  const [margin, setMargin] = React.useState<MarginStatus>(
+    initial?.modality === 'surgery' && initial.margin ? initial.margin : 'R0',
+  )
+  const [lymphNodes, setLymphNodes] = React.useState(
+    initial?.modality === 'surgery' ? initial.lymphNodes ?? '' : '',
+  )
 
-  const [technique, setTechnique] = React.useState('VMAT')
-  const [targetRegion, setTargetRegion] = React.useState('')
-  const [totalDoseGy, setTotalDoseGy] = React.useState('50')
-  const [dosePerFractionGy, setDosePerFractionGy] = React.useState('2')
-  const [fractionsCompleted, setFractionsCompleted] = React.useState('0')
-  const [fractionsPlanned, setFractionsPlanned] = React.useState('25')
-  const [expectedEndDate, setExpectedEndDate] = React.useState('')
+  const [regimen, setRegimen] = React.useState(
+    initial?.modality === 'systemic' ? initial.regimen : '',
+  )
+  const [cyclesCompleted, setCyclesCompleted] = React.useState(
+    initial?.modality === 'systemic' && initial.cyclesCompleted !== undefined
+      ? String(initial.cyclesCompleted)
+      : '1',
+  )
+  const [cyclesPlanned, setCyclesPlanned] = React.useState(
+    initial?.modality === 'systemic' && initial.cyclesPlanned !== undefined
+      ? String(initial.cyclesPlanned)
+      : '6',
+  )
+  const [nextCycleDate, setNextCycleDate] = React.useState(
+    initial?.modality === 'systemic' ? initial.nextCycleDate ?? '' : '',
+  )
+  const [response, setResponse] = React.useState<ResponseEvaluation>(
+    initial?.modality === 'systemic' && initial.response ? initial.response : 'NE',
+  )
 
-  const [notes, setNotes] = React.useState('')
+  const [technique, setTechnique] = React.useState(
+    initial?.modality === 'radiotherapy' && initial.technique ? initial.technique : 'VMAT',
+  )
+  const [targetRegion, setTargetRegion] = React.useState(
+    initial?.modality === 'radiotherapy' ? initial.targetRegion : '',
+  )
+  const [totalDoseGy, setTotalDoseGy] = React.useState(
+    initial?.modality === 'radiotherapy' && initial.totalDoseGy !== undefined
+      ? String(initial.totalDoseGy)
+      : '50',
+  )
+  const [dosePerFractionGy, setDosePerFractionGy] = React.useState(
+    initial?.modality === 'radiotherapy' && initial.dosePerFractionGy !== undefined
+      ? String(initial.dosePerFractionGy)
+      : '2',
+  )
+  const [fractionsCompleted, setFractionsCompleted] = React.useState(
+    initial?.modality === 'radiotherapy' && initial.fractionsCompleted !== undefined
+      ? String(initial.fractionsCompleted)
+      : '0',
+  )
+  const [fractionsPlanned, setFractionsPlanned] = React.useState(
+    initial?.modality === 'radiotherapy' && initial.fractionsPlanned !== undefined
+      ? String(initial.fractionsPlanned)
+      : '25',
+  )
+  const [expectedEndDate, setExpectedEndDate] = React.useState(
+    initial?.modality === 'radiotherapy' ? initial.expectedEndDate ?? '' : '',
+  )
+
+  const [notes, setNotes] = React.useState(initial?.notes ?? '')
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
+    const id = initial?.id ?? createId('tr')
     if (modality === 'medical') {
       if (!medicalTitle.trim() && !medicalDetails.trim()) return
       onSave({
-        id: createId('tr'),
+        id,
         modality: 'medical',
         date: date || undefined,
         title: medicalTitle.trim() || 'Điều trị nội khoa',
@@ -1973,7 +2154,7 @@ function InlineTreatmentForm({
     } else if (modality === 'surgery') {
       if (!procedure.trim()) return
       onSave({
-        id: createId('tr'),
+        id,
         modality: 'surgery',
         date: date || undefined,
         procedure: procedure.trim(),
@@ -1984,9 +2165,11 @@ function InlineTreatmentForm({
     } else if (modality === 'systemic') {
       if (!regimen.trim()) return
       onSave({
-        id: createId('tr'),
+        id,
         modality: 'systemic',
         regimen: regimen.trim(),
+        line: initial?.modality === 'systemic' ? initial.line : undefined,
+        startDate: initial?.modality === 'systemic' ? initial.startDate : undefined,
         cyclesCompleted: cyclesCompleted ? Number(cyclesCompleted) : 0,
         cyclesPlanned: cyclesPlanned ? Number(cyclesPlanned) : undefined,
         lastCycleDate: date || undefined,
@@ -1997,7 +2180,7 @@ function InlineTreatmentForm({
     } else {
       if (!targetRegion.trim()) return
       onSave({
-        id: createId('tr'),
+        id,
         modality: 'radiotherapy',
         technique: technique.trim() || undefined,
         targetRegion: targetRegion.trim(),
@@ -2018,13 +2201,14 @@ function InlineTreatmentForm({
       className="rounded-xl border border-sky-200 bg-sky-50/30 p-3 space-y-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
     >
       <div className="text-xs font-semibold text-sky-700 dark:text-sky-400">
+        {isEditing ? 'Chỉnh sửa: ' : 'Thêm: '}
         {modality === 'medical'
-          ? 'Thêm điều trị Nội khoa'
+          ? 'Điều trị Nội khoa'
           : modality === 'surgery'
-            ? 'Thêm mốc Phẫu thuật'
+            ? 'Phẫu thuật'
             : modality === 'systemic'
-              ? 'Thêm phác đồ Hóa chất / Toàn thân'
-              : 'Thêm kế hoạch Xạ trị'}
+              ? 'Hóa chất / Toàn thân'
+              : 'Xạ trị'}
       </div>
 
       {modality === 'medical' && (
@@ -2037,7 +2221,7 @@ function InlineTreatmentForm({
                 className="h-9 text-xs"
                 value={medicalTitle}
                 onChange={(e) => setMedicalTitle(e.target.value)}
-                placeholder="VD: Chỉnh đau giảm nhẹ, Kháng sinh sốt giảm BC, G-CSF, Truyền máu..."
+                placeholder="VD: Chỉnh đau giảm nhẹ, Kháng sinh sốt giảm BC, G-CSF..."
               />
             </div>
             <div>
@@ -2275,7 +2459,7 @@ function InlineTreatmentForm({
           Hủy
         </Button>
         <Button type="submit" size="xs">
-          Lưu
+          {isEditing ? 'Cập nhật' : 'Lưu'}
         </Button>
       </div>
     </form>
@@ -2369,22 +2553,25 @@ function InlineMarkerForm({
 }
 
 function InlineLabForm({
+  initial,
   onCancel,
   onSave,
 }: {
+  initial?: LabPanel
   onCancel: () => void
   onSave: (l: LabPanel) => void
 }) {
-  const [date, setDate] = React.useState(getTodayIso())
-  const [wbc, setWbc] = React.useState('')
-  const [anc, setAnc] = React.useState('')
-  const [hb, setHb] = React.useState('')
-  const [plt, setPlt] = React.useState('')
-  const [creatinine, setCreatinine] = React.useState('')
-  const [egfr, setEgfr] = React.useState('')
-  const [ast, setAst] = React.useState('')
-  const [alt, setAlt] = React.useState('')
-  const [bili, setBili] = React.useState('')
+  const numStr = (n?: number) => (n !== undefined ? String(n) : '')
+  const [date, setDate] = React.useState(initial?.date ?? getTodayIso())
+  const [wbc, setWbc] = React.useState(numStr(initial?.wbc))
+  const [anc, setAnc] = React.useState(numStr(initial?.anc))
+  const [hb, setHb] = React.useState(numStr(initial?.hb))
+  const [plt, setPlt] = React.useState(numStr(initial?.plt))
+  const [creatinine, setCreatinine] = React.useState(numStr(initial?.creatinine))
+  const [egfr, setEgfr] = React.useState(numStr(initial?.egfr))
+  const [ast, setAst] = React.useState(numStr(initial?.ast))
+  const [alt, setAlt] = React.useState(numStr(initial?.alt))
+  const [bili, setBili] = React.useState(numStr(initial?.bilirubinTotal))
 
   const parseOpt = (s: string) => {
     if (!s.trim()) return undefined
@@ -2395,10 +2582,11 @@ function InlineLabForm({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     onSave({
-      id: createId('lab'),
+      id: initial?.id ?? createId('lab'),
       date,
       wbc: parseOpt(wbc),
       anc: parseOpt(anc),
+      neutrophilPct: initial?.neutrophilPct,
       hb: parseOpt(hb),
       plt: parseOpt(plt),
       creatinine: parseOpt(creatinine),
@@ -2406,14 +2594,18 @@ function InlineLabForm({
       ast: parseOpt(ast),
       alt: parseOpt(alt),
       bilirubinTotal: parseOpt(bili),
+      notes: initial?.notes,
     })
   }
 
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/40"
+      className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/30 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
     >
+      <div className="text-xs font-semibold text-sky-700 dark:text-sky-400">
+        {initial ? 'Chỉnh sửa phiếu xét nghiệm' : 'Thêm phiếu xét nghiệm mới'}
+      </div>
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
         <div>
           <FieldLabel>Ngày XN</FieldLabel>
@@ -2520,7 +2712,7 @@ function InlineLabForm({
           Hủy
         </Button>
         <Button type="submit" size="xs">
-          Lưu XN
+          {initial ? 'Cập nhật XN' : 'Lưu XN'}
         </Button>
       </div>
     </form>
@@ -2528,22 +2720,26 @@ function InlineLabForm({
 }
 
 function InlineImagingForm({
+  initial,
   onCancel,
   onSave,
 }: {
+  initial?: ImagingEntry
   onCancel: () => void
   onSave: (img: ImagingEntry) => void
 }) {
-  const [date, setDate] = React.useState(getTodayIso())
-  const [modality, setModality] = React.useState<ImagingEntry['modality']>('CT')
-  const [region, setRegion] = React.useState('')
-  const [summary, setSummary] = React.useState('')
+  const [date, setDate] = React.useState(initial?.date ?? getTodayIso())
+  const [modality, setModality] = React.useState<ImagingEntry['modality']>(
+    initial?.modality ?? 'CT',
+  )
+  const [region, setRegion] = React.useState(initial?.region ?? '')
+  const [summary, setSummary] = React.useState(initial?.summary ?? '')
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!summary.trim()) return
     onSave({
-      id: createId('img'),
+      id: initial?.id ?? createId('img'),
       date,
       modality,
       region: region.trim() || undefined,
@@ -2554,8 +2750,11 @@ function InlineImagingForm({
   return (
     <form
       onSubmit={handleSubmit}
-      className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-700 dark:bg-slate-800/40"
+      className="space-y-2 rounded-lg border border-sky-200 bg-sky-50/30 p-2.5 dark:border-sky-900/60 dark:bg-sky-950/20"
     >
+      <div className="text-xs font-semibold text-sky-700 dark:text-sky-400">
+        {initial ? 'Chỉnh sửa kết quả CĐHA' : 'Thêm kết quả CĐHA'}
+      </div>
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
         <div>
           <FieldLabel>Kỹ thuật</FieldLabel>
@@ -2604,7 +2803,7 @@ function InlineImagingForm({
           Hủy
         </Button>
         <Button type="submit" size="xs">
-          Lưu CĐHA
+          {initial ? 'Cập nhật CĐHA' : 'Lưu CĐHA'}
         </Button>
       </div>
     </form>

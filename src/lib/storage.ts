@@ -2,7 +2,8 @@ import { PATIENT_STATUS_MAP, type Patient } from '@/types/patient'
 import { createDemoPatients } from '@/data/demoPatients'
 import { formatTreatmentOneLine, getPatientAge } from './handoverSummary'
 
-const PATIENTS_KEY = 'myhsoft_patients_v1'
+export const PATIENTS_STORAGE_KEY = 'myhsoft_patients_v1'
+const PATIENTS_KEY = PATIENTS_STORAGE_KEY
 const SEEDED_KEY = 'myhsoft_seeded_v1'
 const GEMINI_KEY = 'myhsoft_gemini_api_key'
 const THEME_KEY = 'myhsoft_theme'
@@ -35,11 +36,17 @@ export function loadPatients(): Patient[] {
   }
 }
 
-export function savePatients(patients: Patient[]): void {
+export function savePatients(patients: Patient[]): { ok: boolean; error?: string } {
   try {
     localStorage.setItem(PATIENTS_KEY, JSON.stringify(patients))
+    return { ok: true }
   } catch (err) {
     console.error('Failed to persist patients to localStorage:', err)
+    return {
+      ok: false,
+      error:
+        'Bộ nhớ trình duyệt đã đầy hoặc bị chặn lưu cục bộ. Hãy xuất Backup JSON ngay để tránh mất dữ liệu.',
+    }
   }
 }
 

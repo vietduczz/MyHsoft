@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  AlertTriangle,
   Calculator,
   CalendarClock,
   Database,
@@ -15,10 +16,12 @@ import {
 import type { Patient } from '@/types/patient'
 import { createDemoPatients } from '@/data/demoPatients'
 import {
+  PATIENTS_STORAGE_KEY,
   applyTheme,
   createId,
   loadPatients,
   loadTheme,
+  normalizePatient,
   savePatients,
 } from '@/lib/storage'
 import type { ExtractedClinicalData } from '@/lib/clinicalExtractor'
@@ -36,6 +39,31 @@ interface ToastState {
   id: number
   message: string
   undo?: () => void
+}
+
+function readPatientIdFromHash(): string | null {
+  try {
+    const hash = window.location.hash || ''
+    const match = hash.match(/^#pt=([^&]+)/)
+    return match?.[1] ? decodeURIComponent(match[1]) : null
+  } catch {
+    return null
+  }
+}
+
+function writePatientIdToHash(id: string | null): void {
+  try {
+    const target = id ? `#pt=${encodeURIComponent(id)}` : ''
+    if (window.location.hash !== target) {
+      if (target) {
+        window.location.hash = target
+      } else {
+        window.history.pushState(null, '', window.location.pathname + window.location.search)
+      }
+    }
+  } catch {
+    // ignore hash errors in restricted contexts
+  }
 }
 
 function mergeExtractedIntoPatient(
@@ -118,10 +146,13 @@ function mergeExtractedIntoPatient(
 
 export default function App() {
   const [patients, setPatients] = React.useState<Patient[]>(() => loadPatients())
-  const [selectedId, setSelectedId] = React.useState<string | null>(null)
+  const [selectedId, setSelectedIdState] = React.useState<string | null>(() =>
+    readPatientIdFromHash(),
+  )
   const [filter, setFilter] = React.useState<FilterKey>('all')
   const [searchQuery, setSearchQuery] = React.useState('')
   const [theme, setTheme] = React.useState<'light' | 'dark'>(() => loadTheme())
+  const [storageWarning, setStorageWarning] = React.useState<string | null>(null)
 
   const [formOpen, setFormOpen] = React.useState(false)
   const [editingPatient, setEditingPatient] = React.useState<Patient | null>(null)
@@ -132,9 +163,47 @@ export default function App() {
 
   const toastTimerRef = React.useRef<number | null>(null)
 
+  const setSelectedId = React.useCallback((id: string | null) => {
+    setSelectedIdState(id)
+    writePatientIdToHash(id)
+  }, [])
+
+  // Sync browser Back/Forward & phone back gesture with selected patient
   React.useEffect(() => {
-    savePatients(patients)
+    const onHashOrPop = () => {
+      setSelectedIdState(readPatientIdFromHash())
+    }
+    window.addEventListener('hashchange', onHashOrPop)
+    window.addEventListener('popstate', onHashOrPop)
+    return () => {
+      window.removeEventListener('hashchange', onHashOrPop)
+      window.removeEventListener('popstate', onHashOrPop)
+    }
+  }, [])
+
+  // Persist to localStorage & alert immediately if quota/storage fails
+  React.useEffect(() => {
+    const res = savePatients(patients)
+    setStorageWarning(res.ok ? null : (res.error ?? 'Không thể lưu dữ liệu vào trình duyệt.'))
   }, [patients])
+
+  // Multi-tab real-time sync (prevents tab A overwriting tab B)
+  React.useEffect(() => {
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === PATIENTS_STORAGE_KEY && e.newValue) {
+        try {
+          const parsed = JSON.parse(e.newValue)
+          if (Array.isArray(parsed)) {
+            setPatients(parsed.map(normalizePatient))
+          }
+        } catch {
+          // ignore invalid external payload
+        }
+      }
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
 
   React.useEffect(() => {
     applyTheme(theme)
@@ -169,9 +238,9 @@ export default function App() {
     setEditingPatient(null)
   }
 
-  const handleUpdatePatient = (updated: Patient) => {
+  const handleUpdatePatient = React.useCallback((updated: Patient) => {
     setPatients((prev) => prev.map((p) => (p.id === updated.id ? updated : p)))
-  }
+  }, [])
 
   const handleDeletePatient = (id: string) => {
     const target = patients.find((p) => p.id === id)
@@ -247,9 +316,13 @@ export default function App() {
   }
 
   const handleClearDemoData = () => {
+    const removed = patients.filter((p) => p.id.startsWith('pt_demo_'))
+    if (removed.length === 0) return
     setPatients((prev) => prev.filter((p) => !p.id.startsWith('pt_demo_')))
     if (selectedId?.startsWith('pt_demo_')) setSelectedId(null)
-    showToast('Đã xóa 3 hồ sơ mẫu.')
+    showToast(`Đã xóa ${removed.length} hồ sơ mẫu.`, () => {
+      setPatients((prev) => [...removed, ...prev])
+    })
   }
 
   const handleRestoreDemoData = () => {
@@ -264,9 +337,9 @@ export default function App() {
 
   return (
     <div className="min-h-dvh flex flex-col bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-      {/* Sticky Minimal Clinical Top Bar */}
-      <header className="glass-header sticky top-0 z-30 border-b border-slate-200/80 dark:border-slate-800/80">
-        <div className="mx-auto flex h-13 max-w-[1440px] items-center justify-between gap-3 px-3 sm:px-5">
+      {/* Sticky Clinical Top Bar */}
+      <header className="glass-header sticky top-0 z-30 border-b border-slate-200/90 dark:border-slate-800">
+        <div className="mx-auto flex h-13 max-w-[1440px] items-center justify-between gap-2 px-3 sm:px-5">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <button
               type="button"
@@ -280,20 +353,35 @@ export default function App() {
                 <div className="text-sm font-bold tracking-tight text-slate-900 dark:text-white leading-none">
                   MyHsoft
                 </div>
-                <div className="mt-0.5 text-[10.5px] text-slate-500 dark:text-slate-400 leading-none">
+                <div className="mt-0.5 text-[10.5px] text-slate-600 dark:text-slate-400 leading-none">
                   Database Bệnh nhân Ung thư
                 </div>
               </div>
             </button>
 
-            {/* Prominent Doctor Identity Badge visible across ALL views */}
-            <div className="inline-flex items-center gap-1.5 rounded-lg border-2 border-sky-700/20 bg-gradient-to-r from-sky-600 via-sky-700 to-blue-700 px-2.5 py-1.5 sm:px-3.5 text-xs sm:text-[13px] font-bold tracking-wide text-white shadow-sm dark:border-sky-300/40 dark:from-sky-400 dark:via-sky-500 dark:to-blue-500 dark:text-slate-950 truncate">
-              <UserRound className="h-3.5 w-3.5 sm:h-4 sm:w-4 shrink-0" />
+            {/* Distinguished Navy Nameplate — visibly prominent & never mistaken for a blue CTA button */}
+            <div className="inline-flex items-center gap-1.5 rounded-lg border-2 border-sky-400/90 bg-slate-900 px-2.5 py-1 sm:px-3.5 text-xs sm:text-[13px] font-bold tracking-wide text-white shadow-sm dark:border-sky-400 dark:bg-slate-100 dark:text-slate-950 truncate">
+              <span className="flex h-4 w-4 items-center justify-center rounded-full bg-sky-400/20 text-sky-300 dark:bg-sky-600/15 dark:text-sky-700 shrink-0">
+                <UserRound className="h-3 w-3" />
+              </span>
               <span className="truncate">BSNT. Hồ Đức Việt</span>
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Mobile quick Smart Import button */}
+            <Button
+              variant="outline"
+              size="icon"
+              className="h-8.5 w-8.5 sm:hidden"
+              onClick={() => setImportOpen(true)}
+              aria-label="Đọc PDF / Ảnh"
+              title="Đọc PDF / Ảnh"
+            >
+              <FileUp className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+            </Button>
+
+            {/* Desktop Tools */}
             <Button
               variant="outline"
               size="xs"
@@ -322,7 +410,7 @@ export default function App() {
               {theme === 'dark' ? (
                 <Sun className="h-4 w-4 text-amber-400" />
               ) : (
-                <Moon className="h-4 w-4 text-slate-600" />
+                <Moon className="h-4 w-4 text-slate-700" />
               )}
             </Button>
             <Button
@@ -334,20 +422,38 @@ export default function App() {
             >
               <Database className="h-4 w-4" />
             </Button>
-            <Button
-              size="xs"
-              className="hidden sm:inline-flex h-8.5 px-3"
-              onClick={() => {
-                setEditingPatient(null)
-                setFormOpen(true)
-              }}
-            >
-              <Plus className="h-3.5 w-3.5" />
-              Thêm BN
-            </Button>
+            {/* Show + Thêm BN in header only when inside Patient Detail View (avoids duplicate button on table view) */}
+            {activePatient && (
+              <Button
+                size="xs"
+                className="hidden sm:inline-flex h-8.5 px-3"
+                onClick={() => {
+                  setEditingPatient(null)
+                  setFormOpen(true)
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Thêm BN
+              </Button>
+            )}
           </div>
         </div>
       </header>
+
+      {/* Storage Quota Warning Banner */}
+      {storageWarning && (
+        <div className="border-b border-rose-300 bg-rose-50 px-4 py-2 text-xs font-medium text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
+          <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600" />
+              {storageWarning}
+            </span>
+            <Button size="xs" variant="danger" onClick={() => setSettingsOpen(true)}>
+              Xuất Backup ngay
+            </Button>
+          </div>
+        </div>
+      )}
 
       {/* Full-Width Database & Detail Main Content */}
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-4 pb-24 sm:px-5 sm:py-5 sm:pb-10">
@@ -380,6 +486,7 @@ export default function App() {
               setEditingPatient(null)
               setFormOpen(true)
             }}
+            onClearDemoData={handleClearDemoData}
             onNotifyUndo={showToast}
           />
         )}
@@ -520,7 +627,7 @@ function MobileNavItem({
         'flex flex-col items-center justify-center gap-0.5 py-1 cursor-pointer',
         active
           ? 'text-sky-600 dark:text-sky-400'
-          : 'text-slate-500 dark:text-slate-400',
+          : 'text-slate-600 dark:text-slate-400',
       )}
     >
       {icon}

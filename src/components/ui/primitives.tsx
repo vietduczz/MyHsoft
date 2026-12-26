@@ -147,7 +147,7 @@ export function SheetModal({
                 <DialogPrimitive.Title className="text-base font-semibold text-slate-900 dark:text-slate-50 truncate">
                   {title}
                 </DialogPrimitive.Title>
-                <span className="inline-flex items-center rounded-md bg-sky-600 px-2 py-0.5 text-[10.5px] font-bold tracking-wide text-white shadow-2xs dark:bg-sky-400 dark:text-slate-950">
+                <span className="inline-flex items-center rounded-md border border-sky-400/70 bg-slate-900 px-2 py-0.5 text-[10.5px] font-bold tracking-wide text-white shadow-2xs dark:border-sky-400 dark:bg-slate-100 dark:text-slate-950">
                   BSNT. Hồ Đức Việt
                 </span>
               </div>
